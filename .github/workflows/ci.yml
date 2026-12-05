@@ -17,20 +17,29 @@ concurrency:
 
 jobs:
   test:
-    name: Test (PHP ${{ matrix.php }})
+    name: Test (PHP ${{ matrix.php }}${{ !matrix.gmp && ', without ext-gmp' || '' }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         php: ['8.2', '8.3', '8.4', '8.5']
+        gmp: [true]
+        # ext-gmp がない環境（SRP は無効になり、SRP のテストはスキップされる）
+        include:
+          - php: '8.4'
+            gmp: false
     steps:
       - uses: actions/checkout@v7
 
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: openssl, mbstring
+          extensions: openssl, mbstring, ${{ matrix.gmp && 'gmp' || ':gmp' }}
           coverage: none
+
+      - name: Check ext-gmp
+        run: |
+          php -r 'exit(extension_loaded("gmp") === ${{ matrix.gmp }} ? 0 : 1);'
 
       - uses: ramsey/composer-install@v4
 
@@ -51,7 +60,7 @@ jobs:
         with:
           # 動作要件の下限でビルドする
           php-version: '8.2'
-          extensions: openssl, mbstring
+          extensions: openssl, mbstring, gmp
           ini-values: phar.readonly=0
           coverage: none
 
@@ -73,6 +82,7 @@ jobs:
           AWS_ACCESS_KEY_ID: local
           AWS_SECRET_ACCESS_KEY: local
           MINICOG_FIXED_CODE: '123456'
+          MINICOG_SRP: '1'
         run: |
           php build/minicog.phar --version
           cd "$RUNNER_TEMP"
@@ -90,6 +100,11 @@ jobs:
             --query AuthenticationResult.TokenType --output text)
           test "$token_type" = Bearer
           test -f minicog-data.json
+          # Cognito の公式 SDK（amazon-cognito-identity-js）から USER_SRP_AUTH でサインインする
+          mkdir srp-e2e && (cd srp-e2e && npm init -y > /dev/null && npm install --silent --no-audit --no-fund amazon-cognito-identity-js@6)
+          username=$(cd srp-e2e && MINICOG_ENDPOINT=http://127.0.0.1:9229 MINICOG_CLIENT_ID=ci \
+            MINICOG_USERNAME=alice MINICOG_PASSWORD=password123 node "$GITHUB_WORKSPACE/tests/e2e/srp-login.cjs")
+          test "$username" = alice
 
       - uses: actions/upload-artifact@v7
         with:
@@ -109,6 +124,7 @@ jobs:
 
       - name: Smoke test
         run: |
+          docker run --rm minicog:ci php -m | grep -qx gmp
           docker run --detach --name minicog --publish 9229:9229 minicog:ci
           trap 'docker logs minicog' EXIT
           for _ in $(seq 1 30); do

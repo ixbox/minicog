@@ -3,6 +3,7 @@
 namespace MiniCog\Cognito;
 
 use MiniCog\Config;
+use MiniCog\Srp\SrpServer;
 use MiniCog\Store\StoreInterface;
 
 /**
@@ -10,7 +11,8 @@ use MiniCog\Store\StoreInterface;
  *
  * ユーザーは state['users'][小文字ユーザー名] に保存する:
  *   username, passwordHash, attributes(map, sub を含む), status, enabled, createdAt, updatedAt,
- *   codes: {signUp?, forgotPassword?, "attr:<name>"?}
+ *   codes: {signUp?, forgotPassword?, "attr:<name>"?},
+ *   srp?: {salt, verifier}（SRP が使えるときだけ。パスワードの設定時か、パスワードでのサインイン成功時に作る）
  */
 final class UserPool
 {
@@ -19,9 +21,13 @@ final class UserPool
     public const STATUS_FORCE_CHANGE_PASSWORD = 'FORCE_CHANGE_PASSWORD';
     public const STATUS_RESET_REQUIRED = 'RESET_REQUIRED';
 
+    /**
+     * @param SrpServer|null $srp SRP が使えるときだけ渡す。null なら verifier を作らない
+     */
     public function __construct(
         private readonly StoreInterface $store,
         private readonly Config $config,
+        private readonly ?SrpServer $srp = null,
     ) {
     }
 
@@ -107,6 +113,9 @@ final class UserPool
             'updatedAt' => $now,
             'codes' => [],
         ];
+        if ($password !== null && $this->srp !== null) {
+            $user['srp'] = $this->srp->createVerifier($username, $password);
+        }
 
         return $this->store->update(function (array &$state) use ($user) {
             $loginAttributes = $this->loginAttributes();
@@ -172,12 +181,34 @@ final class UserPool
         $this->modify($login, function (array &$user) use ($password, $status) {
             $user['passwordHash'] = self::hash($password);
             $user['status'] = $status;
+            // SRP が無効なときは古い verifier を残さない（古いパスワードで SRP に通らないようにする）
+            if ($this->srp !== null) {
+                $user['srp'] = $this->srp->createVerifier($user['username'], $password);
+            } else {
+                unset($user['srp']);
+            }
         });
     }
 
+    /**
+     * パスワードを検証する。
+     *
+     * SRP が使えるのに verifier がないユーザー（SRP を有効にする前に作ったユーザーなど）は、
+     * 検証に成功したときに verifier を作る。以後は USER_SRP_AUTH でもサインインできる。
+     */
     public function verifyPassword(array $user, string $password): bool
     {
-        return $user['passwordHash'] !== null && password_verify($password, $user['passwordHash']);
+        if ($user['passwordHash'] === null || !password_verify($password, $user['passwordHash'])) {
+            return false;
+        }
+
+        if ($this->srp !== null && !isset($user['srp'])) {
+            $this->modify($user['username'], function (array &$stored) use ($password) {
+                $stored['srp'] ??= $this->srp->createVerifier($stored['username'], $password);
+            });
+        }
+
+        return true;
     }
 
     /**

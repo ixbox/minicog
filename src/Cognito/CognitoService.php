@@ -3,6 +3,8 @@
 namespace MiniCog\Cognito;
 
 use MiniCog\Config;
+use MiniCog\Srp\SrpServer;
+use MiniCog\Srp\SrpStatus;
 use MiniCog\TokenService;
 use Psr\Log\LoggerInterface;
 
@@ -14,11 +16,30 @@ use Psr\Log\LoggerInterface;
  */
 final class CognitoService
 {
+    /**
+     * 認証フローと、それを許可する ExplicitAuthFlows の値。
+     */
+    private const AUTH_FLOW_PERMISSIONS = [
+        'USER_SRP_AUTH' => 'ALLOW_USER_SRP_AUTH',
+        'USER_PASSWORD_AUTH' => 'ALLOW_USER_PASSWORD_AUTH',
+        'ADMIN_USER_PASSWORD_AUTH' => 'ALLOW_ADMIN_USER_PASSWORD_AUTH',
+        'ADMIN_NO_SRP_AUTH' => 'ALLOW_ADMIN_USER_PASSWORD_AUTH',
+        'REFRESH_TOKEN_AUTH' => 'ALLOW_REFRESH_TOKEN_AUTH',
+        'REFRESH_TOKEN' => 'ALLOW_REFRESH_TOKEN_AUTH',
+        'CUSTOM_AUTH' => 'ALLOW_CUSTOM_AUTH',
+        'USER_AUTH' => 'ALLOW_USER_AUTH',
+    ];
+
+    /**
+     * @param SrpServer|null $srp SRP が使えるときだけ渡す（SrpStatus::available()）
+     */
     public function __construct(
         private readonly Config $config,
         private readonly UserPool $users,
         private readonly TokenService $tokens,
         private readonly LoggerInterface $logger,
+        private readonly SrpStatus $srpStatus = new SrpStatus(enabled: false, required: false, gmpLoaded: false),
+        private readonly ?SrpServer $srp = null,
     ) {
     }
 
@@ -44,15 +65,14 @@ final class CognitoService
     {
         $client = $this->client($args);
         $params = $args['AuthParameters'] ?? [];
+        $flow = $args['AuthFlow'] ?? throw CognitoException::missing('AuthFlow');
+        $this->assertAuthFlowAllowed($client, $flow);
 
-        return match ($args['AuthFlow'] ?? null) {
+        return match ($flow) {
             'USER_PASSWORD_AUTH' => $this->passwordAuth($client, $params),
             'REFRESH_TOKEN_AUTH', 'REFRESH_TOKEN' => $this->refreshAuth($client, $params),
-            'USER_SRP_AUTH' => throw CognitoException::invalidParameter(
-                'USER_SRP_AUTH is not supported by MiniCog. Use USER_PASSWORD_AUTH (Amplify: authFlowType "USER_PASSWORD_AUTH").',
-            ),
-            null => throw CognitoException::missing('AuthFlow'),
-            default => throw CognitoException::invalidParameter("AuthFlow {$args['AuthFlow']} is not supported"),
+            'USER_SRP_AUTH' => $this->srpAuth($client, $params),
+            default => throw CognitoException::invalidParameter("AuthFlow $flow is not supported"),
         };
     }
 
@@ -61,12 +81,14 @@ final class CognitoService
         $this->assertUserPool($args);
         $client = $this->client($args);
         $params = $args['AuthParameters'] ?? [];
+        $flow = $args['AuthFlow'] ?? throw CognitoException::missing('AuthFlow');
+        $this->assertAuthFlowAllowed($client, $flow);
 
-        return match ($args['AuthFlow'] ?? null) {
+        return match ($flow) {
             'ADMIN_USER_PASSWORD_AUTH', 'ADMIN_NO_SRP_AUTH', 'USER_PASSWORD_AUTH' => $this->passwordAuth($client, $params),
             'REFRESH_TOKEN_AUTH', 'REFRESH_TOKEN' => $this->refreshAuth($client, $params),
-            null => throw CognitoException::missing('AuthFlow'),
-            default => throw CognitoException::invalidParameter("AuthFlow {$args['AuthFlow']} is not supported"),
+            'USER_SRP_AUTH' => $this->srpAuth($client, $params),
+            default => throw CognitoException::invalidParameter("AuthFlow $flow is not supported"),
         };
     }
 
@@ -108,6 +130,55 @@ final class CognitoService
     }
 
     /**
+     * USER_SRP_AUTH の 1 段目。PASSWORD_VERIFIER チャレンジを返す。
+     */
+    private function srpAuth(array $client, array $params): array
+    {
+        if ($this->srp === null) {
+            if ($this->srpStatus->misconfigured()) {
+                $this->logger->warning('[MiniCog] USER_SRP_AUTH was requested, but SRP is disabled because ext-gmp is not loaded');
+            }
+            throw CognitoException::invalidParameter($this->srpStatus->unavailableMessage());
+        }
+
+        $username = $params['USERNAME'] ?? throw CognitoException::missing('USERNAME');
+        $srpA = $params['SRP_A'] ?? throw CognitoException::missing('SRP_A');
+        $this->assertSecretHash($client, $username, $params['SECRET_HASH'] ?? null);
+        if (!$this->srp->isValidA($srpA)) {
+            throw CognitoException::invalidParameter('SRP_A is not valid');
+        }
+
+        $user = $this->users->get($username);
+        if (!$user['enabled']) {
+            throw CognitoException::notAuthorized('User is disabled.');
+        }
+        if (!isset($user['srp'])) {
+            // SRP を有効にする前に作ったユーザー。本物の Cognito では起きないので、理由が分かるメッセージにする
+            throw CognitoException::notAuthorized(
+                'Password verifier is not available for this user. Sign in once with USER_PASSWORD_AUTH or the hosted login page, or reset the password.',
+            );
+        }
+
+        $server = $this->srp->startChallenge($user['srp']['verifier']);
+        $secretBlock = base64_encode(random_bytes(64));
+        $session = $this->storeChallenge($user, $client, 'PASSWORD_VERIFIER', [
+            'srp' => ['A' => $srpA, 'b' => $server['b'], 'B' => $server['B'], 'secretBlock' => $secretBlock],
+        ]);
+
+        return [
+            'ChallengeName' => 'PASSWORD_VERIFIER',
+            'Session' => $session,
+            'ChallengeParameters' => [
+                'SALT' => $user['srp']['salt'],
+                'SRP_B' => $server['B'],
+                'SECRET_BLOCK' => $secretBlock,
+                'USER_ID_FOR_SRP' => $user['username'],
+                'USERNAME' => $user['username'],
+            ],
+        ];
+    }
+
+    /**
      * パスワードを検証してユーザーを返す。失敗時は Cognito と同じ例外を投げる。
      */
     private function authenticate(string $login, string $password): array
@@ -120,14 +191,22 @@ final class CognitoService
         if (!$this->users->verifyPassword($user, $password)) {
             throw CognitoException::notAuthorized();
         }
+        self::assertSignInStatus($user);
+
+        return $user;
+    }
+
+    /**
+     * パスワードの検証に成功したあと、サインインできない状態のユーザーを弾く。
+     */
+    private static function assertSignInStatus(array $user): void
+    {
         if ($user['status'] === UserPool::STATUS_RESET_REQUIRED) {
             throw new CognitoException('PasswordResetRequiredException', 'Password reset required for the user');
         }
         if ($user['status'] === UserPool::STATUS_UNCONFIRMED) {
             throw new CognitoException('UserNotConfirmedException', 'User is not confirmed.');
         }
-
-        return $user;
     }
 
     private function authenticationResult(array $user, array $client): array
@@ -138,10 +217,13 @@ final class CognitoService
         ];
     }
 
-    private function challenge(array $user, array $client, string $name): array
+    /**
+     * チャレンジを保存し、Session を返す。有効期限は 3 分。
+     */
+    private function storeChallenge(array $user, array $client, string $name, array $extra = []): string
     {
         $session = TokenService::base64url(random_bytes(48));
-        $this->users->store()->update(function (array &$state) use ($session, $user, $client, $name) {
+        $this->users->store()->update(function (array &$state) use ($session, $user, $client, $name, $extra) {
             $now = time();
             foreach ($state['challenges'] ?? [] as $id => $challenge) {
                 if ($challenge['expiresAt'] < $now) {
@@ -153,8 +235,15 @@ final class CognitoService
                 'username' => $user['username'],
                 'clientId' => $client['clientId'],
                 'expiresAt' => $now + 180,
-            ];
+            ] + $extra;
         });
+
+        return $session;
+    }
+
+    private function challenge(array $user, array $client, string $name): array
+    {
+        $session = $this->storeChallenge($user, $client, $name);
 
         $attributes = $user['attributes'];
         unset($attributes['sub'], $attributes['email_verified'], $attributes['phone_number_verified']);
@@ -173,8 +262,10 @@ final class CognitoService
     private function respondToChallenge(array $client, array $args): array
     {
         $name = $args['ChallengeName'] ?? throw CognitoException::missing('ChallengeName');
-        $sessionId = $args['Session'] ?? throw CognitoException::missing('Session');
         $responses = $args['ChallengeResponses'] ?? [];
+        $sessionId = $args['Session']
+            ?? ($name === 'PASSWORD_VERIFIER' ? $this->findSrpSession($responses['PASSWORD_CLAIM_SECRET_BLOCK'] ?? null) : null)
+            ?? throw CognitoException::missing('Session');
 
         $session = $this->users->store()->read()['challenges'][$sessionId] ?? null;
         if ($session === null || $session['expiresAt'] < time() || $session['name'] !== $name
@@ -189,10 +280,15 @@ final class CognitoService
         }
         $this->assertSecretHash($client, $username, $responses['SECRET_HASH'] ?? null);
 
-        if ($name !== 'NEW_PASSWORD_REQUIRED') {
-            throw CognitoException::invalidParameter("ChallengeName $name is not supported by MiniCog");
-        }
+        return match ($name) {
+            'NEW_PASSWORD_REQUIRED' => $this->respondNewPassword($client, $user, $sessionId, $responses),
+            'PASSWORD_VERIFIER' => $this->respondPasswordVerifier($client, $user, $sessionId, $responses),
+            default => throw CognitoException::invalidParameter("ChallengeName $name is not supported by MiniCog"),
+        };
+    }
 
+    private function respondNewPassword(array $client, array $user, string $sessionId, array $responses): array
+    {
         $newPassword = $responses['NEW_PASSWORD'] ?? throw CognitoException::missing('NEW_PASSWORD');
         $attributes = [];
         foreach ($responses as $key => $value) {
@@ -210,6 +306,80 @@ final class CognitoService
         });
 
         return $this->authenticationResult($this->users->get($user['username']), $client);
+    }
+
+    /**
+     * USER_SRP_AUTH の 2 段目。クライアントの署名を検証する。チャレンジは成否にかかわらず 1 回で使い切る。
+     */
+    private function respondPasswordVerifier(array $client, array $user, string $sessionId, array $responses): array
+    {
+        $secretBlock = $responses['PASSWORD_CLAIM_SECRET_BLOCK'] ?? throw CognitoException::missing('PASSWORD_CLAIM_SECRET_BLOCK');
+        $signature = $responses['PASSWORD_CLAIM_SIGNATURE'] ?? throw CognitoException::missing('PASSWORD_CLAIM_SIGNATURE');
+        $timestamp = $responses['TIMESTAMP'] ?? throw CognitoException::missing('TIMESTAMP');
+        if (!self::isSrpTimestamp($timestamp)) {
+            throw CognitoException::invalidParameter('TIMESTAMP is not valid');
+        }
+
+        $challenge = $this->users->store()->update(function (array &$state) use ($sessionId) {
+            $challenge = $state['challenges'][$sessionId] ?? null;
+            unset($state['challenges'][$sessionId]);
+
+            return $challenge;
+        });
+        $srp = $challenge['srp'] ?? null;
+        if ($srp === null) {
+            throw CognitoException::notAuthorized('Invalid session for the user, session is expired.');
+        }
+
+        if ($this->srp === null || !isset($user['srp']) || !hash_equals($srp['secretBlock'], $secretBlock)
+            || !$this->srp->verifySignature(
+                $user['username'],
+                $user['srp']['verifier'],
+                $srp['A'],
+                $srp['b'],
+                $srp['B'],
+                $secretBlock,
+                $timestamp,
+                $signature,
+            )) {
+            throw CognitoException::notAuthorized();
+        }
+
+        self::assertSignInStatus($user);
+        if ($user['status'] === UserPool::STATUS_FORCE_CHANGE_PASSWORD) {
+            return $this->challenge($user, $client, 'NEW_PASSWORD_REQUIRED');
+        }
+
+        return $this->authenticationResult($user, $client);
+    }
+
+    /**
+     * Session を送らないクライアント向けに、SECRET_BLOCK から PASSWORD_VERIFIER のチャレンジを探す。
+     */
+    private function findSrpSession(?string $secretBlock): ?string
+    {
+        if ($secretBlock === null) {
+            return null;
+        }
+        foreach ($this->users->store()->read()['challenges'] ?? [] as $id => $challenge) {
+            if (isset($challenge['srp']) && hash_equals($challenge['srp']['secretBlock'], $secretBlock)) {
+                return $id;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * SRP の TIMESTAMP の書式（例: "Tue Jan 5 08:03:09 UTC 2021"）。
+     * 日付のゼロ埋めは SDK によって異なるので、どちらも受け付ける。値は署名に含まれるので、時刻のずれは見ない。
+     */
+    private static function isSrpTimestamp(string $timestamp): bool
+    {
+        return preg_match(
+            '/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (0?[1-9]|[12][0-9]|3[01]) ([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9] UTC [0-9]{4}$/',
+            $timestamp,
+        ) === 1;
     }
 
     // ==================================================================
@@ -728,7 +898,7 @@ final class CognitoService
                 'AllowedOAuthFlows' => ['code', 'implicit', 'client_credentials'],
                 'AllowedOAuthScopes' => $client['allowedScopes'] ?? ['openid', 'email', 'profile', 'phone', TokenService::ADMIN_SCOPE],
                 'AllowedOAuthFlowsUserPoolClient' => true,
-                'ExplicitAuthFlows' => ['ALLOW_USER_PASSWORD_AUTH', 'ALLOW_ADMIN_USER_PASSWORD_AUTH', 'ALLOW_REFRESH_TOKEN_AUTH'],
+                'ExplicitAuthFlows' => $this->explicitAuthFlows($client),
                 'SupportedIdentityProviders' => ['COGNITO'],
                 'AccessTokenValidity' => $this->config->accessTokenTtl,
                 'IdTokenValidity' => $this->config->idTokenTtl,
@@ -750,6 +920,34 @@ final class CognitoService
 
         return $this->config->client($clientId)
             ?? throw new CognitoException('ResourceNotFoundException', "User pool client $clientId does not exist.");
+    }
+
+    /**
+     * クライアントに許可されている認証フロー。SRP が使えないときは ALLOW_USER_SRP_AUTH を含めない。
+     *
+     * @return list<string>
+     */
+    private function explicitAuthFlows(array $client): array
+    {
+        $flows = $client['explicitAuthFlows']
+            ?? ['ALLOW_USER_SRP_AUTH', 'ALLOW_USER_PASSWORD_AUTH', 'ALLOW_ADMIN_USER_PASSWORD_AUTH', 'ALLOW_REFRESH_TOKEN_AUTH'];
+
+        return $this->srp === null ? array_values(array_diff($flows, ['ALLOW_USER_SRP_AUTH'])) : array_values($flows);
+    }
+
+    /**
+     * explicitAuthFlows を指定したクライアントでは、列挙されていない認証フローを拒否する。
+     */
+    private function assertAuthFlowAllowed(array $client, string $flow): void
+    {
+        if (!isset($client['explicitAuthFlows'])) {
+            return;
+        }
+
+        $permission = self::AUTH_FLOW_PERMISSIONS[$flow] ?? null;
+        if ($permission !== null && !in_array($permission, $client['explicitAuthFlows'], true)) {
+            throw CognitoException::invalidParameter("$flow flow not enabled for this client");
+        }
     }
 
     private function assertUserPool(array $args): void

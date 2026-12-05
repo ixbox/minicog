@@ -11,6 +11,7 @@ use MiniCog\Http\Middleware\CorsMiddleware;
 use MiniCog\Http\Middleware\ErrorHandlerMiddleware;
 use MiniCog\Http\Middleware\ParseRequestMiddleware;
 use MiniCog\OAuth\OAuthController;
+use MiniCog\Srp\SrpStatus;
 use MiniCog\TokenService;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
@@ -34,8 +35,9 @@ final class App implements RequestHandlerInterface
         UserPool $users,
         TokenService $tokens,
         LoggerInterface $logger,
+        ?SrpStatus $srp = null,
     ) {
-        $view = new View(['config' => $config], $config->templatesDir);
+        $view = new View(['config' => $config, 'srp' => $srp ?? SrpStatus::fromConfig($config)], $config->templatesDir);
         $router = new Router(
             $config,
             $tokens,

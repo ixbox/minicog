@@ -26,6 +26,7 @@ composer serve            # = php -S localhost:9229 public/index.php
 
 phar はリポジトリのチェックアウトも `composer install` も要らない、1 ファイルの実行形式です。
 PHP 8.2 以上（openssl 拡張あり）があれば動きます。
+SRP 認証を使う場合は gmp 拡張も必要です（[SRP 認証](#srp-認証)）。
 [GitHub Releases](https://github.com/ixbox/minicog/releases) から最新版をダウンロードできます。
 
 ```sh
@@ -103,10 +104,36 @@ volumes:
 | `MINICOG_ISSUER` | `{baseUrl}/{userPoolId}` | JWT の `iss` を上書きする |
 | `MINICOG_FIXED_CODE` | ランダム 6 桁 | 確認コードを固定する（E2E テスト向け） |
 | `MINICOG_TEMPLATES_DIR` | なし | 同梱の Twig テンプレートを上書きするディレクトリ（[画面の差し替え](#画面の差し替え)） |
+| `MINICOG_SRP` | なし | `1` にすると SRP 認証（`USER_SRP_AUTH`）を有効にする。gmp 拡張が必要（[SRP 認証](#srp-認証)） |
+| `MINICOG_SRP_REQUIRED` | なし | `1` にすると、gmp 拡張がないときに起動を失敗させる。`MINICOG_SRP` も有効になる |
 | `MINICOG_DEBUG` | なし | `1` にすると API 呼び出しをログに出す |
 
 `clients` を設定しない場合は、どの `ClientId` も秘密鍵なしのクライアントとして受け付けます。
 `clientSecret` を設定したクライアントでは `SECRET_HASH` が必須です。
+`explicitAuthFlows`（`ALLOW_USER_SRP_AUTH`, `ALLOW_USER_PASSWORD_AUTH`, `ALLOW_ADMIN_USER_PASSWORD_AUTH`, `ALLOW_REFRESH_TOKEN_AUTH`）を設定したクライアントでは、列挙した認証フローだけを受け付けます。
+それ以外は Cognito と同じ `InvalidParameterException`（`USER_PASSWORD_AUTH flow not enabled for this client`）になります。
+設定しない場合は、すべての認証フローを受け付けます。
+
+### SRP 認証
+
+Amplify や amazon-cognito-identity-js が既定で使う `USER_SRP_AUTH` は、オプトインです。
+次の両方を満たすときだけ使えます。
+
+- `MINICOG_SRP=1`（設定ファイルでは `"srp": { "enabled": true }`）
+- PHP に gmp 拡張が入っている（Docker イメージには入っています）
+
+設定で有効にしても gmp 拡張がない場合は、SRP を無効にしたまま起動します。
+起動時のログ（phar）と管理画面の設定ページに理由が出ます。
+`USER_SRP_AUTH` は `InvalidParameterException` になります。
+gmp 拡張がないときに起動を失敗させたい場合は、`MINICOG_SRP_REQUIRED=1`（`"srp": { "required": true }`）を指定します。
+
+SRP では、パスワードから作った verifier をユーザーごとに保存します。
+
+- verifier を作るのは SRP が使えるときだけです。
+  - パスワードを設定したとき（サインアップ、管理者によるユーザー作成、パスワード変更・リセット）に作ります。
+  - SRP を有効にする前に作ったユーザーは、パスワードでサインイン（`USER_PASSWORD_AUTH` やログイン画面）に一度成功したときに作ります。
+  - それまでの `USER_SRP_AUTH` は、理由を書いた `NotAuthorizedException` になります。
+- SRP が無効なときにパスワードを変えると、古い verifier は消します。
 
 ### AWS CLI から使う
 
@@ -228,7 +255,9 @@ new CognitoIdentityProviderClient({
 Amplify.configure({
   Auth: { Cognito: { userPoolId: "ap-northeast-1_minicog", userPoolClientId: "web", userPoolEndpoint: "http://localhost:9229" } },
 });
-// SRP は未対応なので USER_PASSWORD_AUTH を指定する
+// MINICOG_SRP=1 なら既定の SRP（USER_SRP_AUTH）のまま使える
+await signIn({ username, password });
+// SRP を有効にしていない場合は USER_PASSWORD_AUTH を指定する
 await signIn({ username, password, options: { authFlowType: "USER_PASSWORD_AUTH" } });
 ```
 
@@ -316,12 +345,14 @@ $response = $minicog->handle($serverRequest);   // ResponseInterface
 
 | 分類 | オペレーション |
 |---|---|
-| 認証 | `InitiateAuth`（`USER_PASSWORD_AUTH`, `REFRESH_TOKEN_AUTH`）、`AdminInitiateAuth`（`ADMIN_USER_PASSWORD_AUTH`, `ADMIN_NO_SRP_AUTH`, `REFRESH_TOKEN_AUTH`）、`RespondToAuthChallenge` / `AdminRespondToAuthChallenge`（`NEW_PASSWORD_REQUIRED`） |
+| 認証 | `InitiateAuth`（`USER_SRP_AUTH`※, `USER_PASSWORD_AUTH`, `REFRESH_TOKEN_AUTH`）、`AdminInitiateAuth`（`USER_SRP_AUTH`※, `ADMIN_USER_PASSWORD_AUTH`, `ADMIN_NO_SRP_AUTH`, `REFRESH_TOKEN_AUTH`）、`RespondToAuthChallenge` / `AdminRespondToAuthChallenge`（`PASSWORD_VERIFIER`※, `NEW_PASSWORD_REQUIRED`） |
 | サインアップ | `SignUp`, `ConfirmSignUp`, `ResendConfirmationCode`, `ForgotPassword`, `ConfirmForgotPassword` |
 | 本人操作 | `GetUser`, `UpdateUserAttributes`, `GetUserAttributeVerificationCode`, `VerifyUserAttribute`, `DeleteUserAttributes`, `ChangePassword`, `DeleteUser`, `GlobalSignOut`, `RevokeToken` |
 | Admin（ユーザー） | `AdminCreateUser`, `AdminGetUser`, `AdminDeleteUser`, `AdminConfirmSignUp`, `AdminSetUserPassword`, `AdminResetUserPassword`, `AdminUpdateUserAttributes`, `AdminDeleteUserAttributes`, `AdminDisableUser`, `AdminEnableUser`, `AdminUserGlobalSignOut`, `ListUsers`（`Filter` と `PaginationToken` に対応） |
 | Admin（グループ） | `CreateGroup`, `GetGroup`, `DeleteGroup`, `ListGroups`, `AdminAddUserToGroup`, `AdminRemoveUserFromGroup`, `AdminListGroupsForUser`, `ListUsersInGroup` |
 | プール | `DescribeUserPool`, `DescribeUserPoolClient` |
+
+※ [SRP 認証](#srp-認証)を有効にした場合のみ。
 
 所属グループはトークンの `cognito:groups` クレームに入ります。
 `GlobalSignOut` と `RevokeToken` を呼ぶと、同じセッションから発行したアクセストークンも無効になります。
@@ -369,11 +400,11 @@ $response = $minicog->handle($serverRequest);   // ResponseInterface
 置かなかったテンプレートは同梱のものが使われます。
 同梱の `layout.html.twig` を継承することもできます。
 各テンプレートが受け取る変数は、ファイル先頭のコメントに書いてあります。
-全テンプレートで `config`（`MiniCog\Config`）を参照できます。
+全テンプレートで `config`（`MiniCog\Config`）と `srp`（`MiniCog\Srp\SrpStatus`）を参照できます。
 
 ### 未対応
 
-- `USER_SRP_AUTH`（SRP 認証）、MFA、カスタム認証チャレンジ、Lambda トリガー
+- MFA、カスタム認証チャレンジ、デバイスの記憶（`DEVICE_SRP_AUTH`）、Lambda トリガー
 - 複数のユーザープール
 - ソーシャル IdP や SAML のフェデレーション
 
@@ -385,9 +416,13 @@ composer test
 
 GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）では、main への push と pull request のたびに次を実行します。
 
-- PHP 8.2 / 8.3 / 8.4 / 8.5 でのテスト
+- PHP 8.2 / 8.3 / 8.4 / 8.5 でのテスト（gmp 拡張あり）と、PHP 8.4 での gmp 拡張なしのテスト（SRP のテストはスキップ）
 - PHP 8.2 での phar のビルドと、起動して AWS CLI でサインアップからサインインまで通すスモークテスト（phar は成果物として保存）
-- Docker イメージのビルドと、ヘルスチェック・管理画面・OIDC discovery のスモークテスト
+  - あわせて、amazon-cognito-identity-js から `USER_SRP_AUTH` でサインインする（[tests/e2e/srp-login.cjs](tests/e2e/srp-login.cjs)）
+- Docker イメージのビルドと、gmp 拡張・ヘルスチェック・管理画面・OIDC discovery のスモークテスト
+
+SRP の計算は、amazon-cognito-identity-js で作ったテストベクタ（[tests/fixtures/srp.json](tests/fixtures/srp.json)）と突き合わせています。
+作り直す場合は [tests/fixtures/generate-srp-fixture.cjs](tests/fixtures/generate-srp-fixture.cjs) の手順に従います。
 
 ### リリース
 

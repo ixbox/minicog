@@ -7,6 +7,8 @@ use GuzzleHttp\Promise\PromiseInterface;
 use MiniCog\Cognito\CognitoService;
 use MiniCog\Cognito\UserPool;
 use MiniCog\Http\App;
+use MiniCog\Srp\SrpServer;
+use MiniCog\Srp\SrpStatus;
 use MiniCog\Store\FileStore;
 use MiniCog\Store\MemoryStore;
 use MiniCog\Store\StoreInterface;
@@ -36,17 +38,27 @@ final class MiniCog implements RequestHandlerInterface
     public readonly UserPool $users;
     public readonly TokenService $tokens;
     public readonly CognitoService $cognito;
+    public readonly SrpStatus $srp;
     private readonly App $app;
 
+    /**
+     * @param SrpStatus|null $srp 省略すると設定と GMP 拡張の有無から決める（テストで GMP の有無を固定するときに渡す）
+     * @throws \RuntimeException srp.required なのに SRP を使えない場合
+     */
     public function __construct(
         public readonly Config $config,
         public readonly StoreInterface $store = new MemoryStore(),
         LoggerInterface $logger = new NullLogger(),
+        ?SrpStatus $srp = null,
     ) {
-        $this->users = new UserPool($store, $config);
+        $this->srp = $srp ?? SrpStatus::fromConfig($config);
+        $this->srp->assertBootable();
+        $srpServer = $this->srp->available() ? new SrpServer($config->userPoolId) : null;
+
+        $this->users = new UserPool($store, $config, $srpServer);
         $this->tokens = new TokenService($store, $config, $this->users);
-        $this->cognito = new CognitoService($config, $this->users, $this->tokens, $logger);
-        $this->app = new App($config, $this->cognito, $this->users, $this->tokens, $logger);
+        $this->cognito = new CognitoService($config, $this->users, $this->tokens, $logger, $this->srp, $srpServer);
+        $this->app = new App($config, $this->cognito, $this->users, $this->tokens, $logger, $this->srp);
     }
 
     /**

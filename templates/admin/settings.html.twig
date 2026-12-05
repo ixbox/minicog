@@ -23,6 +23,11 @@
             <tr><th>ユーザー名属性</th><td>{{ config.usernameAttributes|join(', ')|default('なし（任意のユーザー名）') }}</td></tr>
             <tr><th>エイリアス属性</th><td>{{ config.aliasAttributes|join(', ')|default('なし') }}</td></tr>
             <tr><th>確認コード</th><td>{{ config.fixedCode ? '固定（' ~ config.fixedCode ~ '）' : 'ランダム 6 桁' }}</td></tr>
+            <tr><th>SRP 認証</th><td>
+                {% if srp.available() %}有効（USER_SRP_AUTH）
+                {% elseif srp.misconfigured() %}<mark>無効: ext-gmp が読み込まれていません（設定では有効）</mark>
+                {% else %}無効（MINICOG_SRP=1 で有効）{% endif %}
+            </td></tr>
             </tbody>
         </table>
     </article>
@@ -60,7 +65,7 @@
     {% else %}
         <div class="overflow-auto">
             <table>
-                <thead><tr><th>ClientId</th><th>シークレット</th><th>コールバック URL</th><th>ログアウト URL</th><th>スコープ</th></tr></thead>
+                <thead><tr><th>ClientId</th><th>シークレット</th><th>コールバック URL</th><th>ログアウト URL</th><th>スコープ</th><th>認証フロー</th></tr></thead>
                 <tbody>
                 {% for client in config.clients %}
                     <tr>
@@ -69,6 +74,7 @@
                         <td>{{ (client.callbackUrls ?? [])|join(', ')|default('制限なし') }}</td>
                         <td>{{ (client.logoutUrls ?? [])|join(', ')|default('制限なし') }}</td>
                         <td>{{ (client.allowedScopes ?? [])|join(' ')|default('既定') }}</td>
+                        <td>{{ (client.explicitAuthFlows ?? [])|join(' ')|default('制限なし') }}</td>
                     </tr>
                 {% endfor %}
                 </tbody>

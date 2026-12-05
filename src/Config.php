@@ -10,13 +10,15 @@ namespace MiniCog;
 final class Config
 {
     /**
-     * @param list<array{clientId: string, clientSecret?: string|null, clientName?: string, callbackUrls?: list<string>, logoutUrls?: list<string>, allowedScopes?: list<string>}> $clients
+     * @param list<array{clientId: string, clientSecret?: string|null, clientName?: string, callbackUrls?: list<string>, logoutUrls?: list<string>, allowedScopes?: list<string>, explicitAuthFlows?: list<string>}> $clients
      *        空なら任意の ClientId を受け付ける（ゆるいモード）。
+     *        explicitAuthFlows（ALLOW_USER_SRP_AUTH など）を指定したクライアントは、列挙した認証フローだけを受け付ける。
      * @param list<string> $usernameAttributes email / phone_number をユーザー名として使う場合に指定
      * @param list<string> $aliasAttributes    email / phone_number / preferred_username でのサインインを許可
      * @param array{MinimumLength?: int, RequireUppercase?: bool, RequireLowercase?: bool, RequireNumbers?: bool, RequireSymbols?: bool} $passwordPolicy
      * @param string|null $fixedCode 確認コードを固定値にする（E2E テスト向け）。null ならランダム 6 桁
      * @param string|null $templatesDir 同梱テンプレートを上書きする Twig テンプレートのディレクトリ
+     * @param array{enabled?: bool, required?: bool} $srp SRP 認証（USER_SRP_AUTH）。GMP 拡張が必要（SrpStatus 参照）
      */
     public function __construct(
         public readonly string $userPoolId = 'ap-northeast-1_minicog',
@@ -32,6 +34,7 @@ final class Config
         public readonly int $idTokenTtl = 3600,
         public readonly int $refreshTokenTtl = 2592000,
         public readonly ?string $templatesDir = null,
+        public readonly array $srp = [],
     ) {
     }
 
@@ -40,7 +43,7 @@ final class Config
         $known = [
             'userPoolId', 'userPoolName', 'baseUrl', 'issuer', 'clients', 'usernameAttributes',
             'aliasAttributes', 'passwordPolicy', 'fixedCode', 'accessTokenTtl', 'idTokenTtl', 'refreshTokenTtl',
-            'templatesDir',
+            'templatesDir', 'srp',
         ];
 
         return new self(...array_intersect_key($config, array_flip($known)));
@@ -73,6 +76,13 @@ final class Config
             $value = getenv($name);
             if ($value !== false && $value !== '') {
                 $config[$key] = $value;
+            }
+        }
+
+        foreach (['MINICOG_SRP' => 'enabled', 'MINICOG_SRP_REQUIRED' => 'required'] as $name => $key) {
+            $value = getenv($name);
+            if ($value !== false && $value !== '') {
+                $config['srp'][$key] = filter_var($value, FILTER_VALIDATE_BOOL);
             }
         }
 

@@ -27,7 +27,7 @@ $usage = <<<'TXT'
       --version              バージョンを表示する
 
     そのほかの設定は環境変数で指定します（MINICOG_USER_POOL_ID, MINICOG_BASE_URL,
-    MINICOG_ISSUER, MINICOG_FIXED_CODE, MINICOG_DEBUG）。
+    MINICOG_ISSUER, MINICOG_FIXED_CODE, MINICOG_SRP, MINICOG_SRP_REQUIRED, MINICOG_DEBUG）。
 
     TXT;
 
@@ -81,12 +81,26 @@ foreach (['MINICOG_CONFIG' => 'is_file', 'MINICOG_TEMPLATES_DIR' => 'is_dir'] as
     }
 }
 
+// SRP を使えるかは起動前に判定する（組み込みサーバーも同じ PHP で動くので結果は変わらない）
+require 'phar://' . __FILE__ . '/vendor/autoload.php';
+try {
+    $srp = MiniCog\Srp\SrpStatus::fromConfig(MiniCog\Config::fromEnv());
+    $srp->assertBootable();
+} catch (Throwable $e) {
+    fwrite(STDERR, "Cannot start MiniCog: {$e->getMessage()}\n");
+    exit(1);
+}
+
 $phar = realpath(__FILE__);
 fwrite(STDERR, implode("\n", [
     "MiniCog $version",
     "  listen:   http://$listen",
     "  admin:    {$settings['MINICOG_BASE_URL']}/admin",
     "  data:     {$settings['MINICOG_DATA_FILE']}",
+    "  srp:      {$srp->describe()}",
+    ...($srp->misconfigured()
+        ? ['  warning:  SRP is enabled in config but ext-gmp is not loaded; USER_SRP_AUTH is disabled']
+        : []),
     '',
 ]));
 

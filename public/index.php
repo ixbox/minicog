@@ -13,6 +13,8 @@
  *   MINICOG_ISSUER        JWT の iss を上書きする
  *   MINICOG_FIXED_CODE    確認コードを固定する（例: 123456）
  *   MINICOG_TEMPLATES_DIR 同梱の Twig テンプレートを上書きするディレクトリ
+ *   MINICOG_SRP           1 で SRP 認証（USER_SRP_AUTH）を有効にする（ext-gmp が必要）
+ *   MINICOG_SRP_REQUIRED  1 なら ext-gmp がないときにエラーにする（既定は SRP を無効にして続ける）
  *   MINICOG_DEBUG         1 でデバッグログを出す
  */
 

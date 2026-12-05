@@ -22,7 +22,8 @@
     "pestphp/pest": "^3.8"
   },
   "suggest": {
-    "aws/aws-sdk-php": "To use MiniCog in-process as the http_handler of CognitoIdentityProviderClient"
+    "aws/aws-sdk-php": "To use MiniCog in-process as the http_handler of CognitoIdentityProviderClient",
+    "ext-gmp": "To enable SRP authentication (USER_SRP_AUTH) with srp.enabled / MINICOG_SRP=1"
   },
   "autoload": {
     "psr-4": {

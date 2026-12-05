@@ -4,6 +4,12 @@ FROM php:8.4-cli-alpine
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
+# SRP 認証（USER_SRP_AUTH）用。使うかどうかは MINICOG_SRP で決める
+RUN apk add --no-cache gmp \
+    && apk add --no-cache --virtual .gmp-build gmp-dev \
+    && docker-php-ext-install gmp \
+    && apk del .gmp-build
+
 WORKDIR /app
 
 # 依存だけ先に入れてレイヤーキャッシュを効かせる
