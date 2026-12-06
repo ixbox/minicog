@@ -21,17 +21,21 @@ $usage = <<<'TXT'
     Options:
       --listen <host:port>   待ち受けるアドレス（既定: localhost:9229）
       --data <file>          状態を保存する JSON ファイル（既定: ./minicog-data.json）
+      --storage <dsn>        保存先（MINICOG_STORAGE と同じ。sqlite:<パス>、pgsql:host=...;dbname=... など）
+      --copy-to <dsn>        起動せずに、今の保存先のユーザー・グループ・署名鍵を <dsn> に写して終わる
+                             （例: --data ./minicog-data.json --copy-to sqlite:./minicog.db）
       --config <file>        設定 JSON ファイル（MINICOG_CONFIG と同じ）
       --templates <dir>      Twig テンプレートを上書きするディレクトリ（MINICOG_TEMPLATES_DIR と同じ）
       -h, --help             このヘルプを表示する
       --version              バージョンを表示する
 
     そのほかの設定は環境変数で指定します（MINICOG_USER_POOL_ID, MINICOG_BASE_URL,
-    MINICOG_ISSUER, MINICOG_FIXED_CODE, MINICOG_SRP, MINICOG_SRP_REQUIRED, MINICOG_DEBUG）。
+    MINICOG_ISSUER, MINICOG_FIXED_CODE, MINICOG_SRP, MINICOG_SRP_REQUIRED, MINICOG_DB_USER,
+    MINICOG_DB_PASSWORD, MINICOG_DEBUG）。
 
     TXT;
 
-$options = getopt('h', ['listen:', 'data:', 'config:', 'templates:', 'help', 'version'], $restIndex);
+$options = getopt('h', ['listen:', 'data:', 'storage:', 'copy-to:', 'config:', 'templates:', 'help', 'version'], $restIndex);
 if ($restIndex < $argc) {
     fwrite(STDERR, "Unknown argument: {$argv[$restIndex]}\n\n$usage");
     exit(2);
@@ -61,7 +65,16 @@ if (!preg_match('/^(\[[0-9a-fA-F:]+\]|[^:\s]+):(\d+)$/', $listen, $m)) {
 }
 [, $host, $port] = $m;
 
+// sqlite: と file: の相対パスは、起動したディレクトリからのパスにする
+$absoluteDsn = static function (?string $dsn) use ($absolute): ?string {
+    return $dsn !== null && preg_match('/^(sqlite|file):(.+)$/', $dsn, $m) && $m[2] !== ':memory:'
+        ? "{$m[1]}:" . $absolute($m[2])
+        : $dsn;
+};
+$storageDsn = $absoluteDsn($options['storage'] ?? $env('MINICOG_STORAGE'));
+
 $settings = [
+    'MINICOG_STORAGE' => $storageDsn,
     'MINICOG_DATA_FILE' => isset($options['data']) ? $absolute($options['data']) : ($env('MINICOG_DATA_FILE') ?? $absolute('minicog-data.json')),
     'MINICOG_CONFIG' => isset($options['config']) ? $absolute($options['config']) : $env('MINICOG_CONFIG'),
     'MINICOG_TEMPLATES_DIR' => isset($options['templates']) ? $absolute($options['templates']) : $env('MINICOG_TEMPLATES_DIR'),
@@ -81,14 +94,40 @@ foreach (['MINICOG_CONFIG' => 'is_file', 'MINICOG_TEMPLATES_DIR' => 'is_dir'] as
     }
 }
 
-// SRP を使えるかは起動前に判定する（組み込みサーバーも同じ PHP で動くので結果は変わらない）
+// SRP を使えるか、保存先につながるかを起動前に確かめる（組み込みサーバーも同じ PHP で動くので結果は変わらない）。
+// 保存先が DB なら、ここでマイグレーションも済ませる
 require 'phar://' . __FILE__ . '/vendor/autoload.php';
 try {
     $srp = MiniCog\Srp\SrpStatus::fromConfig(MiniCog\Config::fromEnv());
     $srp->assertBootable();
+    $storage = MiniCog\Storage\StorageFactory::fromEnv($settings['MINICOG_DATA_FILE']);
 } catch (Throwable $e) {
     fwrite(STDERR, "Cannot start MiniCog: {$e->getMessage()}\n");
     exit(1);
+}
+
+if (isset($options['copy-to'])) {
+    $from = MiniCog\Storage\StorageFactory::dsnFromEnv($settings['MINICOG_DATA_FILE']);
+    $to = $absoluteDsn($options['copy-to']);
+    try {
+        $copied = MiniCog\Storage\StorageCopier::copy($storage, MiniCog\Storage\StorageFactory::fromDsn(
+            $to,
+            $env('MINICOG_DB_USER'),
+            $env('MINICOG_DB_PASSWORD'),
+        ));
+    } catch (Throwable $e) {
+        fwrite(STDERR, "Cannot copy storage: {$e->getMessage()}\n");
+        exit(1);
+    }
+    fwrite(STDERR, sprintf(
+        "Copied %d users, %d groups%s\n  from: %s\n  to:   %s\n",
+        $copied['users'],
+        $copied['groups'],
+        $copied['key'] ? ' and the signing key' : '',
+        MiniCog\Storage\StorageFactory::redact($from),
+        MiniCog\Storage\StorageFactory::redact($to),
+    ));
+    exit(0);
 }
 
 $phar = realpath(__FILE__);
@@ -96,7 +135,7 @@ fwrite(STDERR, implode("\n", [
     "MiniCog $version",
     "  listen:   http://$listen",
     "  admin:    {$settings['MINICOG_BASE_URL']}/admin",
-    "  data:     {$settings['MINICOG_DATA_FILE']}",
+    '  storage:  ' . MiniCog\Storage\StorageFactory::redact(MiniCog\Storage\StorageFactory::dsnFromEnv($settings['MINICOG_DATA_FILE'])),
     "  srp:      {$srp->describe()}",
     ...($srp->misconfigured()
         ? ['  warning:  SRP is enabled in config but ext-gmp is not loaded; USER_SRP_AUTH is disabled']

@@ -23,7 +23,9 @@
   },
   "suggest": {
     "aws/aws-sdk-php": "To use MiniCog in-process as the http_handler of CognitoIdentityProviderClient",
-    "ext-gmp": "To enable SRP authentication (USER_SRP_AUTH) with srp.enabled / MINICOG_SRP=1"
+    "ext-gmp": "To enable SRP authentication (USER_SRP_AUTH) with srp.enabled / MINICOG_SRP=1",
+    "ext-pdo_sqlite": "To store state in SQLite (MINICOG_STORAGE=sqlite:<path>)",
+    "ext-pdo_pgsql": "To store state in PostgreSQL (MINICOG_STORAGE=pgsql:host=...;dbname=...)"
   },
   "autoload": {
     "psr-4": {

@@ -4,11 +4,12 @@ FROM php:8.4-cli-alpine
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
-# SRP 認証（USER_SRP_AUTH）用。使うかどうかは MINICOG_SRP で決める
-RUN apk add --no-cache gmp \
-    && apk add --no-cache --virtual .gmp-build gmp-dev \
-    && docker-php-ext-install gmp \
-    && apk del .gmp-build
+# gmp: SRP 認証（USER_SRP_AUTH）用。使うかどうかは MINICOG_SRP で決める
+# pdo_pgsql: 保存先を PostgreSQL にする場合（MINICOG_STORAGE=pgsql:...）。pdo_sqlite は最初から入っている
+RUN apk add --no-cache gmp libpq \
+    && apk add --no-cache --virtual .ext-build gmp-dev postgresql-dev \
+    && docker-php-ext-install gmp pdo_pgsql \
+    && apk del .ext-build
 
 WORKDIR /app
 

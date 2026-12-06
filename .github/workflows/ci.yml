@@ -28,13 +28,29 @@ jobs:
         include:
           - php: '8.4'
             gmp: false
+    # Storage の契約テスト用（MINICOG_TEST_PGSQL_DSN）。テストのたびに中身を消す
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: minicog
+          POSTGRES_PASSWORD: minicog
+          POSTGRES_DB: minicog
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U minicog"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      MINICOG_TEST_PGSQL_DSN: 'pgsql:host=127.0.0.1;port=5432;dbname=minicog;user=minicog;password=minicog'
     steps:
       - uses: actions/checkout@v7
 
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: openssl, mbstring, ${{ matrix.gmp && 'gmp' || ':gmp' }}
+          extensions: openssl, mbstring, pdo_sqlite, pdo_pgsql, ${{ matrix.gmp && 'gmp' || ':gmp' }}
           coverage: none
 
       - name: Check ext-gmp
@@ -45,6 +61,19 @@ jobs:
 
       - name: Run tests
         run: vendor/bin/pest
+
+      # 保存先を SQLite / PostgreSQL にして、全テストを流し直す
+      - name: Run tests with SQLite storage
+        if: matrix.php == '8.4' && matrix.gmp
+        run: vendor/bin/pest
+        env:
+          MINICOG_TEST_STORAGE: 'sqlite::memory:'
+
+      - name: Run tests with PostgreSQL storage
+        if: matrix.php == '8.4' && matrix.gmp
+        run: vendor/bin/pest
+        env:
+          MINICOG_TEST_STORAGE: ${{ env.MINICOG_TEST_PGSQL_DSN }}
 
   phar:
     name: Build phar
@@ -125,6 +154,8 @@ jobs:
       - name: Smoke test
         run: |
           docker run --rm minicog:ci php -m | grep -qx gmp
+          docker run --rm minicog:ci php -m | grep -qx pdo_pgsql
+          docker run --rm minicog:ci php -m | grep -qx pdo_sqlite
           docker run --detach --name minicog --publish 9229:9229 minicog:ci
           trap 'docker logs minicog' EXIT
           for _ in $(seq 1 30); do

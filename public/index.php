@@ -7,7 +7,9 @@
  *
  * 環境変数:
  *   MINICOG_CONFIG        設定 JSON ファイル（minicog.example.json 参照）
+ *   MINICOG_STORAGE       保存先（file:<パス>、sqlite:<パス>、pgsql:host=...;dbname=...）。指定すると MINICOG_DATA_FILE より優先
  *   MINICOG_DATA_FILE     状態を保存する JSON ファイル（既定: data/minicog.json）
+ *   MINICOG_DB_USER       PostgreSQL のユーザー（MINICOG_DB_PASSWORD も）
  *   MINICOG_USER_POOL_ID  ユーザープール ID（既定: ap-northeast-1_minicog）
  *   MINICOG_BASE_URL      外部から見たベース URL（既定: http://localhost:9229）
  *   MINICOG_ISSUER        JWT の iss を上書きする
@@ -24,12 +26,11 @@ use GuzzleHttp\Psr7\ServerRequest;
 use MiniCog\Config;
 use MiniCog\MiniCog;
 use MiniCog\NanoLogger;
-use MiniCog\Store\FileStore;
+use MiniCog\Storage\StorageFactory;
 
-$dataFile = getenv('MINICOG_DATA_FILE') ?: __DIR__ . '/../data/minicog.json';
 $minicog = new MiniCog(
     Config::fromEnv(),
-    new FileStore($dataFile),
+    StorageFactory::fromEnv(__DIR__ . '/../data/minicog.json'),
     new NanoLogger((bool) getenv('MINICOG_DEBUG')),
 );
 

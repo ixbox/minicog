@@ -21,12 +21,25 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
         $this->boot();
     }
 
+    /**
+     * MINICOG_TEST_STORAGE（例: sqlite::memory:、pgsql:...）を指定すると、その保存先でテストを流す。
+     * テストのたびに中身を消す。dataFile を指定したテストはそのファイルを使う。
+     */
     protected function boot(array $config = []): void
     {
-        $this->minicog = MiniCog::create($config + [
+        $config += [
             'userPoolId' => self::POOL_ID,
             'fixedCode' => '123456',
-        ]);
+        ];
+        $storage = getenv('MINICOG_TEST_STORAGE');
+        if ($storage !== false && $storage !== '' && !isset($config['dataFile'])) {
+            $config['storage'] = $storage;
+        }
+
+        $this->minicog = MiniCog::create($config);
+        if (isset($config['storage'])) {
+            $this->minicog->storage->clear(keys: true);
+        }
         $this->client = new CognitoIdentityProviderClient([
             'region' => 'ap-northeast-1',
             'version' => 'latest',

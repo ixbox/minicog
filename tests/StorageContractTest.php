@@ -3,13 +3,18 @@
 namespace MiniCog\Tests;
 
 use MiniCog\Storage\ArrayStorage;
+use MiniCog\Storage\PdoStorage;
 use MiniCog\Storage\Storage;
+use MiniCog\Storage\StorageCopier;
 use MiniCog\Store\FileStore;
 use MiniCog\Store\MemoryStore;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
  * Storage の実装が満たすべき振る舞い。実装を足したら storages() に加える。
+ *
+ * PostgreSQL は MINICOG_TEST_PGSQL_DSN を指定したときだけ対象にする（テストのたびに中身を消す）。
+ *   MINICOG_TEST_PGSQL_DSN='pgsql:host=127.0.0.1;port=5432;dbname=minicog;user=minicog;password=minicog'
  */
 final class StorageContractTest extends \PHPUnit\Framework\TestCase
 {
@@ -21,7 +26,7 @@ final class StorageContractTest extends \PHPUnit\Framework\TestCase
      */
     public static function storages(): array
     {
-        return [
+        $storages = [
             'ArrayStorage(MemoryStore)' => [fn () => new ArrayStorage(new MemoryStore())],
             'ArrayStorage(FileStore)' => [function () {
                 $file = tempnam(sys_get_temp_dir(), 'minicog-storage-');
@@ -29,7 +34,27 @@ final class StorageContractTest extends \PHPUnit\Framework\TestCase
 
                 return new ArrayStorage(new FileStore($file));
             }],
+            'PdoStorage(SQLite memory)' => [fn () => PdoStorage::connect('sqlite::memory:')],
+            'PdoStorage(SQLite file)' => [function () {
+                $file = tempnam(sys_get_temp_dir(), 'minicog-sqlite-');
+                self::$files[] = $file;
+                self::$files[] = "$file-wal";
+                self::$files[] = "$file-shm";
+
+                return PdoStorage::connect("sqlite:$file");
+            }],
         ];
+        $pgsql = getenv('MINICOG_TEST_PGSQL_DSN');
+        if ($pgsql !== false && $pgsql !== '') {
+            $storages['PdoStorage(PostgreSQL)'] = [function () use ($pgsql) {
+                $storage = PdoStorage::connect($pgsql);
+                $storage->clear(keys: true);
+
+                return $storage;
+            }];
+        }
+
+        return $storages;
     }
 
     public static function tearDownAfterClass(): void
@@ -268,6 +293,35 @@ final class StorageContractTest extends \PHPUnit\Framework\TestCase
 
         $storage->clear(keys: true);
         $this->assertNull($storage->keys()->get());
+    }
+
+    // ------------------------------------------------------------------
+    // 写し替え（StorageCopier）
+    // ------------------------------------------------------------------
+
+    #[DataProvider('storages')]
+    public function testCopyFromArrayStorage(callable $make): void
+    {
+        $from = new ArrayStorage(new MemoryStore());
+        $from->users()->save(self::user('alice', 'sub-a', 1, ['email' => 'alice@example.com']));
+        $from->users()->save(self::user('bob', 'sub-b', 2));
+        $from->groups()->save(self::group('admins'));
+        $from->groups()->addMember('admins', 'bob');
+        $from->groups()->addMember('admins', 'alice');
+        $from->keys()->save(['kid' => 'kid-1', 'privateKey' => 'p', 'publicKey' => 'q']);
+        $from->sessions()->create('jti-1', self::session('alice', 'hash-1', time() + 100));
+
+        $to = $make();
+        $this->assertSame(['users' => 2, 'groups' => 1, 'key' => true], StorageCopier::copy($from, $to));
+
+        $this->assertSame($from->users()->all(), $to->users()->all());
+        $this->assertSame('alice', $to->users()->findByAttribute('email', 'ALICE@example.com')['username']);
+        $this->assertSame(['bob', 'alice'], $to->groups()->find('admins')['members']);
+        $this->assertSame('kid-1', $to->keys()->get()['kid']);
+        $this->assertNull($to->sessions()->find('jti-1'), 'セッションは写さない');
+
+        $this->expectException(\RuntimeException::class);
+        StorageCopier::copy($from, $to);
     }
 
     // ------------------------------------------------------------------

@@ -11,6 +11,7 @@ use MiniCog\Srp\SrpServer;
 use MiniCog\Srp\SrpStatus;
 use MiniCog\Storage\ArrayStorage;
 use MiniCog\Storage\Storage;
+use MiniCog\Storage\StorageFactory;
 use MiniCog\Store\FileStore;
 use MiniCog\Store\MemoryStore;
 use MiniCog\Store\StoreInterface;
@@ -67,13 +68,19 @@ final class MiniCog implements RequestHandlerInterface
     }
 
     /**
-     * @param array $config Config::fromArray() の設定に加え、dataFile（JSON 永続化先）を指定できる
+     * @param array $config Config::fromArray() の設定に加え、次の保存先を指定できる（省略時はメモリ上）
+     *                      - storage: 保存先の DSN（StorageFactory。例: sqlite:/path/minicog.db）
+     *                      - dataFile: JSON ファイル（storage: file:<パス> と同じ）
      */
     public static function create(array $config = [], ?LoggerInterface $logger = null): self
     {
-        $store = isset($config['dataFile']) ? new FileStore($config['dataFile']) : new MemoryStore();
+        $storage = match (true) {
+            isset($config['storage']) => StorageFactory::fromDsn($config['storage']),
+            isset($config['dataFile']) => new FileStore($config['dataFile']),
+            default => new MemoryStore(),
+        };
 
-        return new self(Config::fromArray($config), $store, $logger ?? new NullLogger());
+        return new self(Config::fromArray($config), $storage, $logger ?? new NullLogger());
     }
 
     /**

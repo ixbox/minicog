@@ -18,6 +18,11 @@ services:
       # MINICOG_FIXED_CODE: "123456"
       # SRP 認証（USER_SRP_AUTH）を使う場合。Amplify の既定の signIn がそのまま通る
       # MINICOG_SRP: "1"
+      # 保存先を SQLite / PostgreSQL にする場合（既定は /data/minicog.json）
+      # MINICOG_STORAGE: sqlite:/data/minicog.db
+      # MINICOG_STORAGE: pgsql:host=postgres;dbname=minicog
+      # MINICOG_DB_USER: minicog
+      # MINICOG_DB_PASSWORD: minicog
       # MINICOG_DEBUG: "1"
       # MINICOG_TEMPLATES_DIR: /templates
 

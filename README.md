@@ -20,6 +20,7 @@ composer serve            # = php -S localhost:9229 public/index.php
 - 管理画面: <http://localhost:9229/admin>（[管理画面](#管理画面)）
 - 状態（ユーザー、署名鍵、セッション）の保存先は `data/minicog.json` です。
   - このファイルを消すと初期化されます。
+  - SQLite や PostgreSQL にも保存できます（[保存先](#保存先)）。
 - 確認コードと一時パスワードは標準エラーのログにも出ます。
 
 ### phar で起動する
@@ -45,6 +46,8 @@ php minicog.phar --help
 |---|---|---|
 | `--listen <host:port>` | `localhost:9229` | 待ち受けるアドレス |
 | `--data <file>` | `./minicog-data.json` | 状態の保存先。phar の中には書き込めないので、実行したディレクトリに作る |
+| `--storage <dsn>` | なし | 保存先を SQLite / PostgreSQL などにする（`MINICOG_STORAGE` と同じ。[保存先](#保存先)） |
+| `--copy-to <dsn>` | なし | 起動せずに、今の保存先のユーザー・グループ・署名鍵を `<dsn>` に写して終わる（[保存先](#保存先)） |
 | `--config <file>` | なし | 設定 JSON ファイル（`MINICOG_CONFIG` と同じ） |
 | `--templates <dir>` | なし | テンプレートを上書きするディレクトリ（`MINICOG_TEMPLATES_DIR` と同じ） |
 | `--version` | | ビルドしたコミット（`git describe`）を表示する |
@@ -66,6 +69,7 @@ docker run -p 9229:9229 -v minicog-data:/data minicog
 
 - 設定は [compose.yaml](compose.yaml) の `environment` で変更します。コメントアウトしてある項目を有効にしてください。
 - 状態は `/data/minicog.json` に保存されます。ボリュームをマウントすれば、再起動してもユーザーと署名鍵が残ります。
+  - イメージには pdo_sqlite と pdo_pgsql が入っているので、`MINICOG_STORAGE` で SQLite / PostgreSQL にも保存できます。
 - 設定ファイルを使う場合は、ファイルをマウントして `MINICOG_CONFIG` で指定します。
 - 確認コードと一時パスワードは `docker logs` で確認できます。
 
@@ -98,7 +102,9 @@ volumes:
 | 環境変数 | 既定値 | 説明 |
 |---|---|---|
 | `MINICOG_CONFIG` | なし | 設定 JSON ファイル |
-| `MINICOG_DATA_FILE` | `data/minicog.json` | 状態の保存先 |
+| `MINICOG_DATA_FILE` | `data/minicog.json` | 状態の保存先（JSON ファイル） |
+| `MINICOG_STORAGE` | なし | 保存先の DSN。指定すると `MINICOG_DATA_FILE` より優先する（[保存先](#保存先)） |
+| `MINICOG_DB_USER` / `MINICOG_DB_PASSWORD` | なし | PostgreSQL の認証情報（DSN に書いてもよい） |
 | `MINICOG_USER_POOL_ID` | `ap-northeast-1_minicog` | ユーザープール ID。一致しない `UserPoolId` は `ResourceNotFoundException` になる |
 | `MINICOG_BASE_URL` | `http://localhost:9229` | issuer と OAuth エンドポイントの URL の元になる |
 | `MINICOG_ISSUER` | `{baseUrl}/{userPoolId}` | JWT の `iss` を上書きする |
@@ -113,6 +119,31 @@ volumes:
 `explicitAuthFlows`（`ALLOW_USER_SRP_AUTH`, `ALLOW_USER_PASSWORD_AUTH`, `ALLOW_ADMIN_USER_PASSWORD_AUTH`, `ALLOW_REFRESH_TOKEN_AUTH`）を設定したクライアントでは、列挙した認証フローだけを受け付けます。
 それ以外は Cognito と同じ `InvalidParameterException`（`USER_PASSWORD_AUTH flow not enabled for this client`）になります。
 設定しない場合は、すべての認証フローを受け付けます。
+
+### 保存先
+
+状態は既定では JSON ファイルに保存します。
+`MINICOG_STORAGE`（phar では `--storage`）を指定すると、SQLite か PostgreSQL に保存します。
+
+| `MINICOG_STORAGE` | 保存先 | 必要な拡張 |
+|---|---|---|
+| `file:<パス>` | JSON ファイル（`MINICOG_DATA_FILE` と同じ） | なし |
+| `sqlite:<パス>` | SQLite | pdo_sqlite |
+| `pgsql:host=<ホスト>;port=5432;dbname=<DB 名>` | PostgreSQL | pdo_pgsql |
+
+- テーブルは `minicog_` で始まる名前で作ります。起動時に、まだ作っていないテーブルを自動で作ります。
+- JSON ファイルは 1 プロセスでの開発向けです。複数のプロセスやコンテナで共有する場合は、SQLite か PostgreSQL を使ってください。
+
+JSON ファイルから移す場合は、phar の `--copy-to` を使います。
+ユーザー、グループと所属、署名鍵を写します。
+署名鍵を写すので、発行済みのトークンは移行後も検証できます。
+セッション（リフレッシュトークン）は写さないので、移行後はサインインし直しになります。
+写し先にユーザーかグループがすでにある場合は、何もせずにエラーで終わります。
+
+```sh
+php minicog.phar --data ./minicog-data.json --copy-to sqlite:./minicog.db
+php minicog.phar --storage sqlite:./minicog.db
+```
 
 ### SRP 認証
 
@@ -290,6 +321,7 @@ $minicog = MiniCog::create([
     'userPoolId' => 'ap-northeast-1_example',
     'fixedCode' => '123456',
     // 'dataFile' => storage_path('minicog.json'),  // 省略時はメモリ上
+    // 'storage' => 'sqlite:' . storage_path('minicog.db'),  // SQLite / PostgreSQL に保存する場合（保存先）
 ]);
 $minicog->createConfirmedUser('alice', 'password123', ['email' => 'alice@example.com']);
 
@@ -303,7 +335,7 @@ $client = new CognitoIdentityProviderClient([
 
 SDK はリクエストのシリアライズとレスポンスの解析を本物と同じ経路で行います。
 エラーは `CognitoIdentityProviderException` として投げられ、`getAwsErrorCode()` で `NotAuthorizedException` などの例外名を取れます。
-`dataFile` を `php -S` のサーバーと同じファイルにすれば、ユーザーと署名鍵を共有できます。
+`dataFile`（または `storage`）を `php -S` のサーバーと同じ保存先にすれば、ユーザーと署名鍵を共有できます。
 
 Laravel の場合は、サービスプロバイダでクライアントの生成を差し替えます。
 
@@ -412,14 +444,23 @@ $response = $minicog->handle($serverRequest);   // ResponseInterface
 
 ```sh
 composer test
+
+# 保存先を SQLite / PostgreSQL にして全テストを流す
+MINICOG_TEST_STORAGE='sqlite::memory:' composer test
+MINICOG_TEST_STORAGE='pgsql:host=127.0.0.1;dbname=minicog_test;user=minicog;password=minicog' composer test
+
+# Storage の契約テストに PostgreSQL も加える（テストのたびに中身を消すので、テスト専用の DB を指定する）
+MINICOG_TEST_PGSQL_DSN='pgsql:host=127.0.0.1;dbname=minicog_test;user=minicog;password=minicog' composer test
 ```
 
 GitHub Actions（[.github/workflows/ci.yml](.github/workflows/ci.yml)）では、main への push と pull request のたびに次を実行します。
 
 - PHP 8.2 / 8.3 / 8.4 / 8.5 でのテスト（gmp 拡張あり）と、PHP 8.4 での gmp 拡張なしのテスト（SRP のテストはスキップ）
+  - Storage の契約テストは、JSON ファイル・メモリ・SQLite・PostgreSQL（サービスコンテナ）で流す
+  - PHP 8.4 では、保存先を SQLite と PostgreSQL にして全テストも流す
 - PHP 8.2 での phar のビルドと、起動して AWS CLI でサインアップからサインインまで通すスモークテスト（phar は成果物として保存）
   - あわせて、amazon-cognito-identity-js から `USER_SRP_AUTH` でサインインする（[tests/e2e/srp-login.cjs](tests/e2e/srp-login.cjs)）
-- Docker イメージのビルドと、gmp 拡張・ヘルスチェック・管理画面・OIDC discovery のスモークテスト
+- Docker イメージのビルドと、gmp・pdo_sqlite・pdo_pgsql 拡張、ヘルスチェック・管理画面・OIDC discovery のスモークテスト
 
 SRP の計算は、amazon-cognito-identity-js で作ったテストベクタ（[tests/fixtures/srp.json](tests/fixtures/srp.json)）と突き合わせています。
 作り直す場合は [tests/fixtures/generate-srp-fixture.cjs](tests/fixtures/generate-srp-fixture.cjs) の手順に従います。
