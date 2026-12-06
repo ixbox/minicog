@@ -19,6 +19,12 @@
  *   MINICOG_SRP_REQUIRED  1 なら ext-gmp がないときにエラーにする
  *   MINICOG_CORS_ORIGINS  CORS で許可するオリジン（カンマ区切り。既定はすべて許可）
  *   MINICOG_LOG_CODES     0 で確認コードと一時パスワードをログに出さない
+ *   MINICOG_PROFILE       production で本番向けの既定値にし、必要な設定が欠けていれば止める
+ *   MINICOG_ADMIN_ACCESS_KEY_ID / MINICOG_ADMIN_SECRET_ACCESS_KEY  管理系の Cognito API に SigV4 を必須にする
+ *   MINICOG_SIGNING_KEY_FILE / MINICOG_SIGNING_KEY / MINICOG_PREVIOUS_SIGNING_KEY_FILE  署名鍵
+ *   MINICOG_PASSWORD_HASH bcrypt（既定）か argon2id
+ *   MINICOG_SIGN_IN_LOCKOUT / MINICOG_IP_MAX_FAILURES / MINICOG_TRUSTED_PROXIES  総当たり対策
+ *   MINICOG_ADMIN_UI / MINICOG_ADMIN_GROUP / MINICOG_ADMIN_USERNAME / MINICOG_ADMIN_PASSWORD  管理画面
  *   MINICOG_DEBUG         1 でデバッグログを出す
  */
 

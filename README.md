@@ -114,6 +114,17 @@ volumes:
 | `MINICOG_SRP_REQUIRED` | なし | `1` にすると、gmp 拡張がないときに起動を失敗させる |
 | `MINICOG_CORS_ORIGINS` | すべて許可 | CORS で許可するオリジンをカンマ区切りで指定する（例: `https://app.example.com`）。`*` はすべて許可 |
 | `MINICOG_LOG_CODES` | `1` | `0` にすると、確認コードと一時パスワードをログに出さない |
+| `MINICOG_PROFILE` | `local` | `production` にすると、堅牢な既定値に切り替え、必要な設定が欠けていれば起動を止める（[本番で使う](#本番で使う)） |
+| `MINICOG_ADMIN_ACCESS_KEY_ID` / `MINICOG_ADMIN_SECRET_ACCESS_KEY` | なし | 指定すると、管理系の Cognito API（`Admin*`、`ListUsers` など）に SigV4 の署名を必須にする |
+| `MINICOG_SIGNING_KEY_FILE` | なし | トークンの署名鍵（RSA の秘密鍵の PEM ファイル）。`MINICOG_SIGNING_KEY` で PEM を直接渡してもよい |
+| `MINICOG_PREVIOUS_SIGNING_KEY_FILE` | なし | 鍵のローテーション中に、検証用として JWKS に残す前の鍵（公開鍵でもよい） |
+| `MINICOG_PASSWORD_HASH` | `bcrypt` | `argon2id` にすると、パスワードを argon2id で保存する |
+| `MINICOG_SIGN_IN_LOCKOUT` | `1` | `0` にすると、サインインの失敗によるロックを止める |
+| `MINICOG_IP_MAX_FAILURES` | なし | 15 分間にこの回数より多く失敗した IP アドレスを `TooManyRequestsException` で弾く |
+| `MINICOG_TRUSTED_PROXIES` | なし | `X-Forwarded-For` を信頼するプロキシ（IP アドレスか CIDR のカンマ区切り） |
+| `MINICOG_ADMIN_UI` | `1` | `0` にすると、管理画面を無効にする |
+| `MINICOG_ADMIN_GROUP` | なし | 管理画面を、このプールのグループに入っているユーザーだけに限る |
+| `MINICOG_ADMIN_USERNAME` / `MINICOG_ADMIN_PASSWORD` | なし | 管理画面に Basic 認証を付ける（`MINICOG_ADMIN_GROUP` と併用した場合は `/admin/basic` から入る非常用） |
 | `MINICOG_DEBUG` | なし | `1` にすると API 呼び出しをログに出す |
 
 `clients` を設定しない場合は、どの `ClientId` も秘密鍵なしのクライアントとして受け付けます。
@@ -179,6 +190,77 @@ php minicog.phar --storage sqlite:./minicog.db
 - `MINICOG_LOG_CODES=0` で、確認コードと一時パスワードをログに出さないようにします。
 - 管理画面（`/admin` 以下）は、nginx や ALB などのリバースプロキシで、社内からのアクセスだけに制限してください。
 - サーバーとして起動する場合、保存先に `memory:` は使えません（リクエストのたびに状態が消えるため、起動時にエラーにします）。
+
+### 本番で使う
+
+`MINICOG_PROFILE=production` にすると、本番向けの既定値に切り替わります。
+明示的に指定した設定は、そちらが優先されます。
+
+| 項目 | `local`（既定） | `production` |
+|---|---|---|
+| 確認コード・一時パスワードのログ | 出す | 出さない |
+| CORS | すべて許可 | `clients` のコールバック URL のオリジンだけ |
+| パスワードハッシュ | bcrypt（コスト 4） | argon2id |
+| IP 単位の失敗の上限 | なし | 15 分に 100 回 |
+
+次が欠けていると、起動を止めます。
+
+- `https://` のベース URL（`MINICOG_BASE_URL`）
+- `clients` の定義（定義がないと、どの `ClientId` でも受け付けてしまうため）
+- 管理系の Cognito API のアクセスキー（`MINICOG_ADMIN_ACCESS_KEY_ID` / `MINICOG_ADMIN_SECRET_ACCESS_KEY`）
+- 署名鍵（`MINICOG_SIGNING_KEY_FILE`）
+- また、確認コードを固定（`MINICOG_FIXED_CODE`）していると起動しません
+
+構成の例です。
+
+```sh
+openssl genrsa -out /run/secrets/minicog-key.pem 2048
+
+MINICOG_PROFILE=production \
+MINICOG_BASE_URL=https://idp.example.com \
+MINICOG_CONFIG=/etc/minicog/minicog.json \
+MINICOG_STORAGE='pgsql:host=db;dbname=minicog' MINICOG_DB_USER=minicog MINICOG_DB_PASSWORD=... \
+MINICOG_SIGNING_KEY_FILE=/run/secrets/minicog-key.pem \
+MINICOG_ADMIN_ACCESS_KEY_ID=AKIA... MINICOG_ADMIN_SECRET_ACCESS_KEY=... \
+MINICOG_TRUSTED_PROXIES=10.0.0.0/8 \
+php minicog.phar --listen 0.0.0.0:9229
+```
+
+**管理系の Cognito API**：アクセスキーを設定すると、`Admin*`、`ListUsers`、グループ操作、`DescribeUserPool` などに SigV4 の署名を求めます。本物の Cognito で IAM の認証情報が必要な操作と同じです。バックエンドは、AWS SDK や AWS CLI にこのアクセスキーを渡すだけで使えます。署名がない、または一致しない場合のエラーも、本物の Cognito と同じです（`MissingAuthenticationTokenException`、`UnrecognizedClientException`、`InvalidSignatureException` など）。
+
+**管理画面**：`/admin` 以下は、nginx や ALB で社内からのアクセスだけに制限してください。
+
+```nginx
+location /admin {
+    allow 10.0.0.0/8;
+    deny all;
+    proxy_pass http://minicog:9229;
+}
+location / {
+    proxy_pass http://minicog:9229;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+}
+```
+
+- SigV4 の署名には `Host` ヘッダーが含まれるので、プロキシでは `Host` を書き換えないでください。
+- 多層防御として、アプリ側でも管理画面を守れます。
+  - `MINICOG_ADMIN_GROUP` を設定すると、このプールのグループに入っているユーザーだけが管理画面を使えます。サインインには、minicog のログイン画面と組み込みのクライアント `minicog-admin` を使います。
+  - `MINICOG_ADMIN_USERNAME` / `MINICOG_ADMIN_PASSWORD` で Basic 認証も付けられます。グループと併用した場合は、プールを壊したときの非常用として `/admin/basic` から入ります。
+  - 管理画面を使わない場合は `MINICOG_ADMIN_UI=0` にします。
+
+**署名鍵のローテーション**
+
+1. 新しい鍵を `MINICOG_SIGNING_KEY_FILE` に、それまでの鍵を `MINICOG_PREVIOUS_SIGNING_KEY_FILE` にして再起動します。新しいトークンは新しい鍵で署名され、発行済みのトークンは前の鍵で検証できます。
+2. トークンの有効期限（既定は 1 時間）が過ぎたら、`MINICOG_PREVIOUS_SIGNING_KEY_FILE` を外して再起動します。
+
+`kid` は公開鍵から決まる値（RFC 7638 の thumbprint）なので、再起動しても変わりません。
+
+**総当たり対策**：Cognito と同じく、同じユーザーで 5 回続けて失敗するとロックします。ロック時間は 1 秒から倍々に延び、最大 15 分です。ロック中は `NotAuthorizedException`（`Password attempts exceeded`）になります。リバースプロキシの後ろで動かす場合は、`MINICOG_TRUSTED_PROXIES` を設定してください。設定しないと、IP 単位の上限がプロキシのアドレスにかかってしまいます。
+
+**パスワードハッシュの移行**：`MINICOG_PASSWORD_HASH` を変えると、パスワードでサインインした時点で、既存ユーザーのハッシュを新しい形式に作り直します。SRP だけでサインインするユーザーは、パスワードを変えるまで古い形式のままです（SRP ではパスワードを受け取らないため）。
+
+**ログイン画面と管理画面の CSRF 対策**：別サイトからの `POST /login` と `POST /admin/*` は、`Origin` と `Sec-Fetch-Site` で判定して 403 にします。
 
 ### SRP 認証
 
