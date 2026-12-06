@@ -4,6 +4,7 @@ namespace MiniCog\Http;
 
 use GuzzleHttp\Psr7\ServerRequest;
 use MiniCog\Cognito\CognitoService;
+use MiniCog\Cognito\SigV4Verifier;
 use MiniCog\Cognito\UserPool;
 use MiniCog\Config;
 use MiniCog\Http\Admin\AdminRoutes;
@@ -43,7 +44,7 @@ final class App implements RequestHandlerInterface
         $router = new Router(
             $config,
             $tokens,
-            new CognitoApiHandler($cognito, $logger),
+            new CognitoApiHandler($cognito, $logger, SigV4Verifier::fromList($config->adminCredentials, $config->region())),
             new OAuthController($config, $users, $tokens, $storage, $view),
             new AdminRoutes($view, $config, $users, $tokens, $storage),
         );

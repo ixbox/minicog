@@ -18,6 +18,14 @@ use Psr\Log\LoggerInterface;
 final class CognitoService
 {
     /**
+     * 開発者の認証情報（IAM / SigV4）が必要な操作。Admin で始まる操作もこれに含める。
+     */
+    private const ADMIN_OPERATIONS = [
+        'ListUsers', 'ListUsersInGroup', 'ListGroups', 'CreateGroup', 'GetGroup', 'DeleteGroup', 'UpdateGroup',
+        'DescribeUserPool', 'DescribeUserPoolClient',
+    ];
+
+    /**
      * 認証フローと、それを許可する ExplicitAuthFlows の値。
      */
     private const AUTH_FLOW_PERMISSIONS = [
@@ -43,6 +51,14 @@ final class CognitoService
         private readonly SrpStatus $srpStatus = new SrpStatus(enabled: false, required: false, gmpLoaded: false),
         private readonly ?SrpServer $srp = null,
     ) {
+    }
+
+    /**
+     * Cognito で開発者の認証情報（SigV4）が必要な操作か。
+     */
+    public static function isAdminOperation(string $operation): bool
+    {
+        return str_starts_with($operation, 'Admin') || in_array($operation, self::ADMIN_OPERATIONS, true);
     }
 
     public function supports(string $operation): bool

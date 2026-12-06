@@ -20,6 +20,8 @@ final class Config
      * @param string|null $templatesDir 同梱テンプレートを上書きする Twig テンプレートのディレクトリ
      * @param list<string>|null $corsOrigins CORS で許可するオリジン。null ならすべて許可する
      * @param bool $logCodes 確認コードと一時パスワードをログに出すか
+     * @param list<array{accessKeyId: string, secretAccessKey: string}> $adminCredentials
+     *        指定すると、管理系の Cognito API（Admin* など）に SigV4 の署名を必須にする
      * @param array{users?: list<array>, groups?: list<array>} $seed 保存先が空のときに投入するユーザーとグループ（Seeder 参照）
      * @param array{enabled?: bool, required?: bool} $srp SRP 認証（USER_SRP_AUTH）。既定は GMP 拡張があれば有効（SrpStatus 参照）
      */
@@ -41,6 +43,7 @@ final class Config
         public readonly array $seed = [],
         public readonly ?array $corsOrigins = null,
         public readonly bool $logCodes = true,
+        public readonly array $adminCredentials = [],
     ) {
     }
 
@@ -49,7 +52,7 @@ final class Config
         $known = [
             'userPoolId', 'userPoolName', 'baseUrl', 'issuer', 'clients', 'usernameAttributes',
             'aliasAttributes', 'passwordPolicy', 'fixedCode', 'accessTokenTtl', 'idTokenTtl', 'refreshTokenTtl',
-            'templatesDir', 'srp', 'seed', 'corsOrigins', 'logCodes',
+            'templatesDir', 'srp', 'seed', 'corsOrigins', 'logCodes', 'adminCredentials',
         ];
 
         return new self(...array_intersect_key($config, array_flip($known)));
@@ -88,6 +91,14 @@ final class Config
         $origins = getenv('MINICOG_CORS_ORIGINS');
         if ($origins !== false && $origins !== '') {
             $config['corsOrigins'] = $origins === '*' ? null : array_values(array_filter(array_map('trim', explode(',', $origins))));
+        }
+        $accessKeyId = getenv('MINICOG_ADMIN_ACCESS_KEY_ID');
+        $secretAccessKey = getenv('MINICOG_ADMIN_SECRET_ACCESS_KEY');
+        if ($accessKeyId !== false && $accessKeyId !== '' && $secretAccessKey !== false && $secretAccessKey !== '') {
+            $config['adminCredentials'] = [
+                ...$config['adminCredentials'] ?? [],
+                ['accessKeyId' => $accessKeyId, 'secretAccessKey' => $secretAccessKey],
+            ];
         }
         $logCodes = getenv('MINICOG_LOG_CODES');
         if ($logCodes !== false && $logCodes !== '') {

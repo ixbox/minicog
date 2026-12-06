@@ -4,6 +4,7 @@ namespace MiniCog\Http;
 
 use MiniCog\Cognito\CognitoException;
 use MiniCog\Cognito\CognitoService;
+use MiniCog\Cognito\SigV4Verifier;
 use MiniCog\Cognito\UserPool;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -15,9 +16,13 @@ use Psr\Log\LoggerInterface;
  */
 final class CognitoApiHandler implements RequestHandlerInterface
 {
+    /**
+     * @param SigV4Verifier|null $adminAuth 指定すると、管理系の操作に SigV4 の署名を必須にする
+     */
     public function __construct(
         private readonly CognitoService $cognito,
         private readonly LoggerInterface $logger,
+        private readonly ?SigV4Verifier $adminAuth = null,
     ) {
     }
 
@@ -43,6 +48,10 @@ final class CognitoApiHandler implements RequestHandlerInterface
             }
 
             $body = (string) $request->getBody();
+            if ($this->adminAuth !== null && CognitoService::isAdminOperation($operation)) {
+                $this->adminAuth->verify($request, $body);
+            }
+
             $args = $body === '' ? [] : json_decode($body, true);
             if (!is_array($args)) {
                 throw new CognitoException('SerializationException', 'Request body is not valid JSON');
