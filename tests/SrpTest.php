@@ -393,7 +393,7 @@ final class SrpTest extends TestCase
 
     private function storedUser(string $username): array
     {
-        return $this->minicog->store->read()['users'][$username];
+        return $this->minicog->storage->users()->findByUsername($username);
     }
 
     private function initiateSrp(string $username, SrpClient|FakeSrpA|null $srp = null, string $clientId = self::CLIENT_ID, array $extra = []): array

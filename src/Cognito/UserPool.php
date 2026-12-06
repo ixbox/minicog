@@ -4,12 +4,12 @@ namespace MiniCog\Cognito;
 
 use MiniCog\Config;
 use MiniCog\Srp\SrpServer;
-use MiniCog\Store\StoreInterface;
+use MiniCog\Storage\Storage;
 
 /**
  * ユーザーとグループの永続化と、Cognito のユーザーモデル（ステータス、属性、エイリアス）を扱う。
  *
- * ユーザーは state['users'][小文字ユーザー名] に保存する:
+ * ユーザーは次の連想配列として Storage（UserRepository）に保存する:
  *   username, passwordHash, attributes(map, sub を含む), status, enabled, createdAt, updatedAt,
  *   codes: {signUp?, forgotPassword?, "attr:<name>"?},
  *   srp?: {salt, verifier}（SRP が使えるときだけ。パスワードの設定時か、パスワードでのサインイン成功時に作る）
@@ -25,15 +25,10 @@ final class UserPool
      * @param SrpServer|null $srp SRP が使えるときだけ渡す。null なら verifier を作らない
      */
     public function __construct(
-        private readonly StoreInterface $store,
+        private readonly Storage $storage,
         private readonly Config $config,
         private readonly ?SrpServer $srp = null,
     ) {
-    }
-
-    public function store(): StoreInterface
-    {
-        return $this->store;
     }
 
     // ------------------------------------------------------------------
@@ -45,7 +40,7 @@ final class UserPool
      */
     public function find(string $login): ?array
     {
-        return self::findIn($this->store->read(), $login, $this->loginAttributes());
+        return $this->findIn($login, $this->loginAttributes());
     }
 
     public function get(string $login): array
@@ -55,24 +50,20 @@ final class UserPool
 
     public function findBySub(string $sub): ?array
     {
-        foreach ($this->store->read()['users'] ?? [] as $user) {
-            if ($user['attributes']['sub'] === $sub) {
-                return $user;
-            }
-        }
-
-        return null;
+        return $this->storage->users()->findBySub($sub);
     }
 
     /**
-     * @return list<array>
+     * @return list<array> 作成日時、ユーザー名の順
      */
     public function all(): array
     {
-        $users = array_values($this->store->read()['users'] ?? []);
-        usort($users, fn (array $a, array $b) => [$a['createdAt'], $a['username']] <=> [$b['createdAt'], $b['username']]);
+        return $this->storage->users()->all();
+    }
 
-        return $users;
+    public function count(): int
+    {
+        return $this->storage->users()->count();
     }
 
     // ------------------------------------------------------------------
@@ -117,14 +108,13 @@ final class UserPool
             $user['srp'] = $this->srp->createVerifier($username, $password);
         }
 
-        return $this->store->update(function (array &$state) use ($user) {
-            $loginAttributes = $this->loginAttributes();
-            if (self::findIn($state, $user['username'], []) !== null) {
+        return $this->storage->transaction(function () use ($user) {
+            if ($this->findIn($user['username'], []) !== null) {
                 throw new CognitoException('UsernameExistsException', 'User already exists');
             }
-            foreach ($loginAttributes as $attribute) {
+            foreach ($this->loginAttributes() as $attribute) {
                 $value = $user['attributes'][$attribute] ?? null;
-                if ($value !== null && self::findIn($state, $value, [$attribute]) !== null) {
+                if ($value !== null && $this->findIn($value, [$attribute]) !== null) {
                     throw new CognitoException(
                         'UsernameExistsException',
                         "An account with the given $attribute already exists.",
@@ -132,7 +122,7 @@ final class UserPool
                 }
             }
 
-            $state['users'][self::key($user['username'])] = $user;
+            $this->storage->users()->save($user);
 
             return $user;
         });
@@ -147,31 +137,28 @@ final class UserPool
      */
     public function modify(string $login, callable $callback): mixed
     {
-        return $this->store->update(function (array &$state) use ($login, $callback) {
-            $user = self::findIn($state, $login, $this->loginAttributes()) ?? throw CognitoException::userNotFound();
-            $key = self::key($user['username']);
+        return $this->storage->transaction(function () use ($login, $callback) {
+            $user = $this->find($login) ?? throw CognitoException::userNotFound();
 
-            $result = $callback($state['users'][$key]);
-            $state['users'][$key]['updatedAt'] = time();
+            $result = $callback($user);
+            $user['updatedAt'] = time();
+            $this->storage->users()->save($user);
 
             return $result;
         });
     }
 
+    /**
+     * ユーザーを削除する。グループの所属とセッションも消す。
+     */
     public function delete(string $login): void
     {
-        $this->store->update(function (array &$state) use ($login) {
-            $user = self::findIn($state, $login, $this->loginAttributes()) ?? throw CognitoException::userNotFound();
-            unset($state['users'][self::key($user['username'])]);
+        $this->storage->transaction(function () use ($login) {
+            $user = $this->find($login) ?? throw CognitoException::userNotFound();
 
-            foreach ($state['groups'] ?? [] as $name => $group) {
-                $state['groups'][$name]['members'] = array_values(array_diff($group['members'], [$user['username']]));
-            }
-            foreach ($state['sessions'] ?? [] as $id => $session) {
-                if (($session['username'] ?? null) === $user['username']) {
-                    unset($state['sessions'][$id]);
-                }
-            }
+            $this->storage->users()->delete($user['username']);
+            $this->storage->groups()->removeUser($user['username']);
+            $this->storage->sessions()->deleteForUser($user['username']);
         });
     }
 
@@ -287,64 +274,60 @@ final class UserPool
 
     public function createGroup(string $name, array $fields): array
     {
-        return $this->store->update(function (array &$state) use ($name, $fields) {
-            if (isset($state['groups'][$name])) {
+        return $this->storage->transaction(function () use ($name, $fields) {
+            if ($this->storage->groups()->find($name) !== null) {
                 throw new CognitoException('GroupExistsException', 'A group with the name already exists.');
             }
             $now = time();
-            $state['groups'][$name] = [
+            $group = [
                 'name' => $name,
                 'description' => $fields['Description'] ?? null,
                 'precedence' => $fields['Precedence'] ?? null,
                 'roleArn' => $fields['RoleArn'] ?? null,
                 'createdAt' => $now,
                 'updatedAt' => $now,
-                'members' => [],
             ];
+            $this->storage->groups()->save($group);
 
-            return $state['groups'][$name];
+            return $group + ['members' => []];
         });
     }
 
     public function group(string $name): array
     {
-        return $this->store->read()['groups'][$name]
+        return $this->storage->groups()->find($name)
             ?? throw new CognitoException('ResourceNotFoundException', 'Group not found.');
     }
 
     /**
-     * @return list<array>
+     * @return list<array> 名前順
      */
     public function groups(): array
     {
-        $groups = array_values($this->store->read()['groups'] ?? []);
-        usort($groups, fn (array $a, array $b) => strcmp($a['name'], $b['name']));
+        return $this->storage->groups()->all();
+    }
 
-        return $groups;
+    public function groupCount(): int
+    {
+        return $this->storage->groups()->count();
     }
 
     public function deleteGroup(string $name): void
     {
-        $this->store->update(function (array &$state) use ($name) {
-            if (!isset($state['groups'][$name])) {
-                throw new CognitoException('ResourceNotFoundException', 'Group not found.');
-            }
-            unset($state['groups'][$name]);
+        $this->storage->transaction(function () use ($name) {
+            $this->group($name);
+            $this->storage->groups()->delete($name);
         });
     }
 
     public function setMembership(string $login, string $groupName, bool $member): void
     {
-        $user = $this->get($login);
-        $this->store->update(function (array &$state) use ($user, $groupName, $member) {
-            if (!isset($state['groups'][$groupName])) {
-                throw new CognitoException('ResourceNotFoundException', 'Group not found.');
-            }
-            $members = array_diff($state['groups'][$groupName]['members'], [$user['username']]);
-            if ($member) {
-                $members[] = $user['username'];
-            }
-            $state['groups'][$groupName]['members'] = array_values($members);
+        $this->storage->transaction(function () use ($login, $groupName, $member) {
+            $user = $this->get($login);
+            $this->group($groupName);
+            $member
+                ? $this->storage->groups()->addMember($groupName, $user['username'])
+                : $this->storage->groups()->removeMember($groupName, $user['username']);
         });
     }
 
@@ -355,10 +338,7 @@ final class UserPool
      */
     public function groupsOf(array $user): array
     {
-        $groups = array_values(array_filter(
-            $this->store->read()['groups'] ?? [],
-            fn (array $group) => in_array($user['username'], $group['members'], true),
-        ));
+        $groups = $this->storage->groups()->groupsOf($user['username']);
         usort($groups, fn (array $a, array $b) => [$a['precedence'] ?? PHP_INT_MAX, $a['name']] <=> [$b['precedence'] ?? PHP_INT_MAX, $b['name']]);
 
         return $groups;
@@ -434,30 +414,19 @@ final class UserPool
     }
 
     /**
+     * ユーザー名で探し、見つからなければ指定した属性の値で探す。
+     *
      * @param list<string> $attributes
      */
-    private static function findIn(array $state, string $login, array $attributes): ?array
+    private function findIn(string $login, array $attributes): ?array
     {
-        $users = $state['users'] ?? [];
-        if (isset($users[self::key($login)])) {
-            return $users[self::key($login)];
-        }
-
+        $users = $this->storage->users();
+        $user = $users->findByUsername($login);
         foreach ($attributes as $attribute) {
-            foreach ($users as $user) {
-                $value = $user['attributes'][$attribute] ?? null;
-                if ($value !== null && strcasecmp($value, $login) === 0) {
-                    return $user;
-                }
-            }
+            $user ??= $users->findByAttribute($attribute, $login);
         }
 
-        return null;
-    }
-
-    private static function key(string $username): string
-    {
-        return mb_strtolower($username);
+        return $user;
     }
 
     private static function hash(string $password): string

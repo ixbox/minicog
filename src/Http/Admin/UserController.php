@@ -72,17 +72,13 @@ final class UserController extends AdminController
         }
 
         $memberOf = array_column($this->users->groupsOf($user), 'name');
-        $sessions = array_filter(
-            $this->users->store()->read()['sessions'] ?? [],
-            fn (array $session) => $session['username'] === $user['username'] && $session['expiresAt'] >= time(),
-        );
 
         return $this->page($request, 'admin/user.html.twig', [
             'section' => 'users',
             'user' => $user,
             'memberOf' => $memberOf,
             'otherGroups' => array_values(array_diff(array_column($this->users->groups(), 'name'), $memberOf)),
-            'sessionCount' => count($sessions),
+            'sessionCount' => $this->tokens->activeSessionCount($user['username']),
         ]);
     }
 

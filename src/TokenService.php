@@ -6,7 +6,7 @@ use Firebase\JWT\JWK;
 use Firebase\JWT\JWT;
 use MiniCog\Cognito\CognitoException;
 use MiniCog\Cognito\UserPool;
-use MiniCog\Store\StoreInterface;
+use MiniCog\Storage\Storage;
 
 /**
  * Cognito 互換の ID / アクセス / リフレッシュトークンを発行・検証する。
@@ -22,7 +22,7 @@ final class TokenService
     private ?array $key = null;
 
     public function __construct(
-        private readonly StoreInterface $store,
+        private readonly Storage $storage,
         private readonly Config $config,
         private readonly UserPool $users,
     ) {
@@ -41,12 +41,17 @@ final class TokenService
             return $this->key;
         }
 
-        $key = $this->store->read()['signingKey'] ?? null;
-        if ($key === null) {
-            $key = $this->store->update(function (array &$state) {
-                return $state['signingKey'] ??= self::generateKey();
-            });
-        }
+        $keys = $this->storage->keys();
+        $key = $keys->get() ?? $this->storage->transaction(function () use ($keys) {
+            // ほかのプロセスが先に作っていたらそれを使う
+            $key = $keys->get();
+            if ($key === null) {
+                $key = self::generateKey();
+                $keys->save($key);
+            }
+
+            return $key;
+        });
 
         return $this->key = $key;
     }
@@ -106,16 +111,14 @@ final class TokenService
         $refreshToken = self::base64url(random_bytes(64));
 
         // インプリシットフローでもアクセストークンの失効判定のためにセッションは作る
-        $this->store->update(function (array &$state) use ($originJti, $user, $clientId, $scopes, $authTime, $refreshToken) {
-            $state['sessions'][$originJti] = [
-                'refreshTokenHash' => hash('sha256', $refreshToken),
-                'username' => $user['username'],
-                'clientId' => $clientId,
-                'scopes' => $scopes,
-                'authTime' => $authTime,
-                'expiresAt' => $authTime + $this->config->refreshTokenTtl,
-            ];
-        });
+        $this->storage->sessions()->create($originJti, [
+            'refreshTokenHash' => hash('sha256', $refreshToken),
+            'username' => $user['username'],
+            'clientId' => $clientId,
+            'scopes' => $scopes,
+            'authTime' => $authTime,
+            'expiresAt' => $authTime + $this->config->refreshTokenTtl,
+        ]);
 
         $tokens = $this->issueTokens($user, $clientId, $scopes, $originJti, $authTime, $options);
         if ($options['includeRefreshToken'] ?? true) {
@@ -279,7 +282,7 @@ final class TokenService
             throw CognitoException::notAuthorized('Access Token does not have required scopes');
         }
 
-        $session = $this->store->read()['sessions'][$claims['origin_jti'] ?? ''] ?? null;
+        $session = $this->storage->sessions()->find((string) ($claims['origin_jti'] ?? ''));
         if ($session === null) {
             throw CognitoException::notAuthorized('Access Token has been revoked');
         }
@@ -305,20 +308,20 @@ final class TokenService
             throw new CognitoException('UnauthorizedException', 'Client is not authorized to revoke this token');
         }
 
-        $this->store->update(function (array &$state) use ($found) {
-            unset($state['sessions'][$found[0]]);
-        });
+        $this->storage->sessions()->delete($found[0]);
     }
 
     public function signOutEverywhere(array $user): void
     {
-        $this->store->update(function (array &$state) use ($user) {
-            foreach ($state['sessions'] ?? [] as $id => $session) {
-                if ($session['username'] === $user['username']) {
-                    unset($state['sessions'][$id]);
-                }
-            }
-        });
+        $this->storage->sessions()->deleteForUser($user['username']);
+    }
+
+    /**
+     * 期限内のセッション数。
+     */
+    public function activeSessionCount(?string $username = null): int
+    {
+        return $this->storage->sessions()->countActive($username);
     }
 
     /**
@@ -326,14 +329,9 @@ final class TokenService
      */
     private function findSession(string $refreshToken): ?array
     {
-        $hash = hash('sha256', $refreshToken);
-        foreach ($this->store->read()['sessions'] ?? [] as $id => $session) {
-            if (hash_equals($session['refreshTokenHash'], $hash)) {
-                return $session['expiresAt'] >= time() ? [$id, $session] : null;
-            }
-        }
+        $found = $this->storage->sessions()->findByRefreshTokenHash(hash('sha256', $refreshToken));
 
-        return null;
+        return $found !== null && $found[1]['expiresAt'] >= time() ? $found : null;
     }
 
     public static function base64url(string $bytes): string

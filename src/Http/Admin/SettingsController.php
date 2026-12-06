@@ -4,7 +4,7 @@ namespace MiniCog\Http\Admin;
 
 use MiniCog\Config;
 use MiniCog\Http\View;
-use MiniCog\Store\StoreInterface;
+use MiniCog\Storage\Storage;
 use MiniCog\TokenService;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -17,7 +17,7 @@ final class SettingsController extends AdminController
     public function __construct(
         View $view,
         private readonly Config $config,
-        private readonly StoreInterface $store,
+        private readonly Storage $storage,
         private readonly TokenService $tokens,
     ) {
         parent::__construct($view);
@@ -25,15 +25,12 @@ final class SettingsController extends AdminController
 
     public function index(ServerRequestInterface $request): ResponseInterface
     {
-        $state = $this->store->read();
-        $now = time();
-
         return $this->page($request, 'admin/settings.html.twig', [
             'section' => 'settings',
             'counts' => [
-                'users' => count($state['users'] ?? []),
-                'groups' => count($state['groups'] ?? []),
-                'sessions' => count(array_filter($state['sessions'] ?? [], fn (array $s) => $s['expiresAt'] >= $now)),
+                'users' => $this->storage->users()->count(),
+                'groups' => $this->storage->groups()->count(),
+                'sessions' => $this->storage->sessions()->countActive(),
             ],
             'kid' => $this->tokens->signingKey()['kid'],
             'endpoints' => [
@@ -53,14 +50,7 @@ final class SettingsController extends AdminController
     {
         $rotateKey = !empty(self::form($request)['rotate_key']);
 
-        $this->store->update(function (array &$state) use ($rotateKey) {
-            foreach (['users', 'groups', 'sessions', 'challenges', 'authCodes', 'webSessions'] as $key) {
-                unset($state[$key]);
-            }
-            if ($rotateKey) {
-                unset($state['signingKey']);
-            }
-        });
+        $this->storage->clear(keys: $rotateKey);
         if ($rotateKey) {
             $this->tokens->forgetSigningKey();
         }

@@ -9,6 +9,8 @@ use MiniCog\Cognito\UserPool;
 use MiniCog\Http\App;
 use MiniCog\Srp\SrpServer;
 use MiniCog\Srp\SrpStatus;
+use MiniCog\Storage\ArrayStorage;
+use MiniCog\Storage\Storage;
 use MiniCog\Store\FileStore;
 use MiniCog\Store\MemoryStore;
 use MiniCog\Store\StoreInterface;
@@ -39,26 +41,29 @@ final class MiniCog implements RequestHandlerInterface
     public readonly TokenService $tokens;
     public readonly CognitoService $cognito;
     public readonly SrpStatus $srp;
+    public readonly Storage $storage;
     private readonly App $app;
 
     /**
+     * @param StoreInterface|Storage $storage 状態の保存先。StoreInterface（FileStore / MemoryStore）は ArrayStorage で包む
      * @param SrpStatus|null $srp 省略すると設定と GMP 拡張の有無から決める（テストで GMP の有無を固定するときに渡す）
      * @throws \RuntimeException srp.required なのに SRP を使えない場合
      */
     public function __construct(
         public readonly Config $config,
-        public readonly StoreInterface $store = new MemoryStore(),
+        StoreInterface|Storage $storage = new MemoryStore(),
         LoggerInterface $logger = new NullLogger(),
         ?SrpStatus $srp = null,
     ) {
+        $this->storage = $storage instanceof Storage ? $storage : new ArrayStorage($storage);
         $this->srp = $srp ?? SrpStatus::fromConfig($config);
         $this->srp->assertBootable();
         $srpServer = $this->srp->available() ? new SrpServer($config->userPoolId) : null;
 
-        $this->users = new UserPool($store, $config, $srpServer);
-        $this->tokens = new TokenService($store, $config, $this->users);
-        $this->cognito = new CognitoService($config, $this->users, $this->tokens, $logger, $this->srp, $srpServer);
-        $this->app = new App($config, $this->cognito, $this->users, $this->tokens, $logger, $this->srp);
+        $this->users = new UserPool($this->storage, $config, $srpServer);
+        $this->tokens = new TokenService($this->storage, $config, $this->users);
+        $this->cognito = new CognitoService($config, $this->users, $this->tokens, $this->storage, $logger, $this->srp, $srpServer);
+        $this->app = new App($config, $this->cognito, $this->users, $this->tokens, $this->storage, $logger, $this->srp);
     }
 
     /**

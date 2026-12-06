@@ -12,6 +12,7 @@ use MiniCog\Http\Middleware\ErrorHandlerMiddleware;
 use MiniCog\Http\Middleware\ParseRequestMiddleware;
 use MiniCog\OAuth\OAuthController;
 use MiniCog\Srp\SrpStatus;
+use MiniCog\Storage\Storage;
 use MiniCog\TokenService;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
@@ -34,6 +35,7 @@ final class App implements RequestHandlerInterface
         CognitoService $cognito,
         UserPool $users,
         TokenService $tokens,
+        Storage $storage,
         LoggerInterface $logger,
         ?SrpStatus $srp = null,
     ) {
@@ -42,8 +44,8 @@ final class App implements RequestHandlerInterface
             $config,
             $tokens,
             new CognitoApiHandler($cognito, $logger),
-            new OAuthController($config, $users, $tokens, $view),
-            new AdminRoutes($view, $config, $users, $tokens),
+            new OAuthController($config, $users, $tokens, $storage, $view),
+            new AdminRoutes($view, $config, $users, $tokens, $storage),
         );
 
         $this->pipeline = new Pipeline([

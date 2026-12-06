@@ -5,6 +5,7 @@ namespace MiniCog\Cognito;
 use MiniCog\Config;
 use MiniCog\Srp\SrpServer;
 use MiniCog\Srp\SrpStatus;
+use MiniCog\Storage\Storage;
 use MiniCog\TokenService;
 use Psr\Log\LoggerInterface;
 
@@ -37,6 +38,7 @@ final class CognitoService
         private readonly Config $config,
         private readonly UserPool $users,
         private readonly TokenService $tokens,
+        private readonly Storage $storage,
         private readonly LoggerInterface $logger,
         private readonly SrpStatus $srpStatus = new SrpStatus(enabled: false, required: false, gmpLoaded: false),
         private readonly ?SrpServer $srp = null,
@@ -223,19 +225,17 @@ final class CognitoService
     private function storeChallenge(array $user, array $client, string $name, array $extra = []): string
     {
         $session = TokenService::base64url(random_bytes(48));
-        $this->users->store()->update(function (array &$state) use ($session, $user, $client, $name, $extra) {
-            $now = time();
-            foreach ($state['challenges'] ?? [] as $id => $challenge) {
-                if ($challenge['expiresAt'] < $now) {
-                    unset($state['challenges'][$id]);
-                }
-            }
-            $state['challenges'][$session] = [
+        $this->storage->transaction(function () use ($session, $user, $client, $name, $extra) {
+            $challenges = $this->storage->challenges();
+            $challenges->put($session, [
                 'name' => $name,
                 'username' => $user['username'],
                 'clientId' => $client['clientId'],
-                'expiresAt' => $now + 180,
-            ] + $extra;
+            ] + $extra, 180);
+            // Session を送らないクライアント向けに、SECRET_BLOCK から Session を引けるようにする
+            if (isset($extra['srp'])) {
+                $challenges->put(self::srpBlockKey($extra['srp']['secretBlock']), ['session' => $session], 180);
+            }
         });
 
         return $session;
@@ -267,9 +267,8 @@ final class CognitoService
             ?? ($name === 'PASSWORD_VERIFIER' ? $this->findSrpSession($responses['PASSWORD_CLAIM_SECRET_BLOCK'] ?? null) : null)
             ?? throw CognitoException::missing('Session');
 
-        $session = $this->users->store()->read()['challenges'][$sessionId] ?? null;
-        if ($session === null || $session['expiresAt'] < time() || $session['name'] !== $name
-            || $session['clientId'] !== $client['clientId']) {
+        $session = $this->storage->challenges()->get($sessionId);
+        if ($session === null || ($session['name'] ?? null) !== $name || ($session['clientId'] ?? null) !== $client['clientId']) {
             throw CognitoException::notAuthorized('Invalid session for the user, session is expired.');
         }
 
@@ -301,9 +300,7 @@ final class CognitoService
         if ($attributes !== []) {
             $this->users->updateAttributes($user['username'], $attributes);
         }
-        $this->users->store()->update(function (array &$state) use ($sessionId) {
-            unset($state['challenges'][$sessionId]);
-        });
+        $this->storage->challenges()->delete($sessionId);
 
         return $this->authenticationResult($this->users->get($user['username']), $client);
     }
@@ -320,13 +317,11 @@ final class CognitoService
             throw CognitoException::invalidParameter('TIMESTAMP is not valid');
         }
 
-        $challenge = $this->users->store()->update(function (array &$state) use ($sessionId) {
-            $challenge = $state['challenges'][$sessionId] ?? null;
-            unset($state['challenges'][$sessionId]);
-
-            return $challenge;
-        });
+        $challenge = $this->storage->challenges()->take($sessionId);
         $srp = $challenge['srp'] ?? null;
+        if ($srp !== null) {
+            $this->storage->challenges()->delete(self::srpBlockKey($srp['secretBlock']));
+        }
         if ($srp === null) {
             throw CognitoException::notAuthorized('Invalid session for the user, session is expired.');
         }
@@ -361,13 +356,13 @@ final class CognitoService
         if ($secretBlock === null) {
             return null;
         }
-        foreach ($this->users->store()->read()['challenges'] ?? [] as $id => $challenge) {
-            if (isset($challenge['srp']) && hash_equals($challenge['srp']['secretBlock'], $secretBlock)) {
-                return $id;
-            }
-        }
 
-        return null;
+        return $this->storage->challenges()->get(self::srpBlockKey($secretBlock))['session'] ?? null;
+    }
+
+    private static function srpBlockKey(string $secretBlock): string
+    {
+        return 'srpBlock:' . hash('sha256', $secretBlock);
     }
 
     /**
@@ -861,7 +856,7 @@ final class CognitoService
                 'AutoVerifiedAttributes' => ['email'],
                 'UsernameConfiguration' => ['CaseSensitive' => false],
                 'MfaConfiguration' => 'OFF',
-                'EstimatedNumberOfUsers' => count($this->users->all()),
+                'EstimatedNumberOfUsers' => $this->users->count(),
                 'SchemaAttributes' => array_map(fn (array $attr) => $attr + [
                     'AttributeDataType' => 'String',
                     'DeveloperOnlyAttribute' => false,

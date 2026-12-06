@@ -7,6 +7,7 @@ use GuzzleHttp\Psr7\Response;
 use MiniCog\Cognito\UserPool;
 use MiniCog\Config;
 use MiniCog\Http\View;
+use MiniCog\Storage\Storage;
 use MiniCog\TokenService;
 
 /**
@@ -19,12 +20,12 @@ final class AdminRoutes
     private readonly TokenController $tokens;
     private readonly SettingsController $settings;
 
-    public function __construct(View $view, Config $config, UserPool $users, TokenService $tokens)
+    public function __construct(View $view, Config $config, UserPool $users, TokenService $tokens, Storage $storage)
     {
         $this->users = new UserController($view, $users, $tokens);
         $this->groups = new GroupController($view, $users);
         $this->tokens = new TokenController($view, $config, $users, $tokens);
-        $this->settings = new SettingsController($view, $config, $users->store(), $tokens);
+        $this->settings = new SettingsController($view, $config, $storage, $tokens);
     }
 
     public function register(RouteCollector $r): void

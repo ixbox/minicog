@@ -7,6 +7,7 @@ use MiniCog\Cognito\CognitoException;
 use MiniCog\Cognito\UserPool;
 use MiniCog\Config;
 use MiniCog\Http\View;
+use MiniCog\Storage\Storage;
 use MiniCog\TokenService;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -30,6 +31,7 @@ final class OAuthController
         private readonly Config $config,
         private readonly UserPool $users,
         private readonly TokenService $tokens,
+        private readonly Storage $storage,
         private readonly View $view,
     ) {
     }
@@ -111,12 +113,7 @@ final class OAuthController
         }
 
         $sessionId = TokenService::base64url(random_bytes(32));
-        $this->users->store()->update(function (array &$state) use ($sessionId, $user) {
-            $state['webSessions'][$sessionId] = [
-                'username' => $user['username'],
-                'expiresAt' => time() + 3600,
-            ];
-        });
+        $this->storage->webSessions()->put($sessionId, ['username' => $user['username']], 3600);
 
         return $this->completeAuthorization($user, $params)
             ->withAddedHeader('Set-Cookie', self::SESSION_COOKIE . "=$sessionId; Path=/; HttpOnly; SameSite=Lax");
@@ -127,9 +124,7 @@ final class OAuthController
         $params = $request->getQueryParams();
         $cookie = $request->getCookieParams()[self::SESSION_COOKIE] ?? null;
         if ($cookie !== null) {
-            $this->users->store()->update(function (array &$state) use ($cookie) {
-                unset($state['webSessions'][$cookie]);
-            });
+            $this->storage->webSessions()->delete($cookie);
         }
 
         $clear = self::SESSION_COOKIE . '=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax';
@@ -199,18 +194,15 @@ final class OAuthController
         }
 
         $code = UserPool::uuid();
-        $this->users->store()->update(function (array &$state) use ($code, $user, $params, $scopes) {
-            $state['authCodes'][$code] = [
-                'username' => $user['username'],
-                'clientId' => $params['client_id'],
-                'redirectUri' => $params['redirect_uri'],
-                'scopes' => $scopes,
-                'nonce' => $params['nonce'] ?? null,
-                'codeChallenge' => $params['code_challenge'] ?? null,
-                'codeChallengeMethod' => $params['code_challenge_method'] ?? 'plain',
-                'expiresAt' => time() + 300,
-            ];
-        });
+        $this->storage->authCodes()->put($code, [
+            'username' => $user['username'],
+            'clientId' => $params['client_id'],
+            'redirectUri' => $params['redirect_uri'],
+            'scopes' => $scopes,
+            'nonce' => $params['nonce'] ?? null,
+            'codeChallenge' => $params['code_challenge'] ?? null,
+            'codeChallengeMethod' => $params['code_challenge_method'] ?? 'plain',
+        ], 300);
 
         return new Response(302, ['Location' => self::appendQuery($params['redirect_uri'], array_filter([
             'code' => $code,
@@ -243,14 +235,9 @@ final class OAuthController
     private function authorizationCodeGrant(array $client, array $body): ResponseInterface
     {
         $code = (string) ($body['code'] ?? '');
-        $entry = $this->users->store()->update(function (array &$state) use ($code) {
-            $entry = $state['authCodes'][$code] ?? null;
-            unset($state['authCodes'][$code]);
+        $entry = $this->storage->authCodes()->take($code);
 
-            return $entry;
-        });
-
-        if ($entry === null || $entry['expiresAt'] < time() || $entry['clientId'] !== $client['clientId']
+        if ($entry === null || $entry['clientId'] !== $client['clientId']
             || ($body['redirect_uri'] ?? null) !== $entry['redirectUri']) {
             throw new OAuthException('invalid_grant');
         }
@@ -391,9 +378,7 @@ final class OAuthController
         if ($cookie === null) {
             return null;
         }
-        $session = $this->users->store()->read()['webSessions'][$cookie] ?? null;
-
-        return $session !== null && $session['expiresAt'] >= time() ? $session : null;
+        return $this->storage->webSessions()->get($cookie);
     }
 
     /**
