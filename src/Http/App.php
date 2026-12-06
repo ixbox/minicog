@@ -44,7 +44,12 @@ final class App implements RequestHandlerInterface
         $router = new Router(
             $config,
             $tokens,
-            new CognitoApiHandler($cognito, $logger, SigV4Verifier::fromList($config->adminCredentials, $config->region())),
+            new CognitoApiHandler(
+                $cognito,
+                $logger,
+                SigV4Verifier::fromList($config->adminCredentials, $config->region()),
+                $config->trustedProxies,
+            ),
             new OAuthController($config, $users, $tokens, $storage, $view),
             new AdminRoutes($view, $config, $users, $tokens, $storage),
         );

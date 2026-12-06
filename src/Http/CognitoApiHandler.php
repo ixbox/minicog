@@ -18,11 +18,13 @@ final class CognitoApiHandler implements RequestHandlerInterface
 {
     /**
      * @param SigV4Verifier|null $adminAuth 指定すると、管理系の操作に SigV4 の署名を必須にする
+     * @param list<string> $trustedProxies X-Forwarded-For を信頼するプロキシ（ClientIp）
      */
     public function __construct(
         private readonly CognitoService $cognito,
         private readonly LoggerInterface $logger,
         private readonly ?SigV4Verifier $adminAuth = null,
+        private readonly array $trustedProxies = [],
     ) {
     }
 
@@ -58,7 +60,7 @@ final class CognitoApiHandler implements RequestHandlerInterface
             }
 
             $this->logger->debug("[MiniCog] $operation", ['args' => self::redact($args)]);
-            $result = $this->cognito->call($operation, $args);
+            $result = $this->cognito->call($operation, $args, ClientIp::resolve($request, $this->trustedProxies));
 
             return Json::response($result === [] ? (object) [] : $result, 200, [
                 'Content-Type' => 'application/x-amz-json-1.1',

@@ -4,8 +4,10 @@ namespace MiniCog\OAuth;
 
 use GuzzleHttp\Psr7\Response;
 use MiniCog\Cognito\CognitoException;
+use MiniCog\Cognito\SignInThrottle;
 use MiniCog\Cognito\UserPool;
 use MiniCog\Config;
+use MiniCog\Http\ClientIp;
 use MiniCog\Http\View;
 use MiniCog\Storage\Storage;
 use MiniCog\TokenService;
@@ -83,14 +85,24 @@ final class OAuthController
             return $error;
         }
 
+        $throttle = new SignInThrottle($this->storage, $this->config);
+        $ip = ClientIp::resolve($request, $this->config->trustedProxies);
         try {
-            $user = $this->users->get((string) ($form['username'] ?? ''));
+            $throttle->assertIpAllowed($ip);
+            $user = $this->users->find((string) ($form['username'] ?? ''));
+            if ($user === null) {
+                $throttle->recordFailure(null, $ip);
+                throw CognitoException::userNotFound();
+            }
             if (!$user['enabled']) {
                 throw CognitoException::notAuthorized('User is disabled.');
             }
+            $throttle->assertUserAllowed($user['username']);
             if (!$this->users->verifyPassword($user, (string) ($form['password'] ?? ''))) {
+                $throttle->recordFailure($user['username'], $ip);
                 throw CognitoException::notAuthorized();
             }
+            $throttle->recordSuccess($user['username']);
 
             if ($user['status'] === UserPool::STATUS_FORCE_CHANGE_PASSWORD) {
                 $newPassword = (string) ($form['new_password'] ?? '');

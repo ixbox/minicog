@@ -36,6 +36,11 @@ interface Storage
      */
     public function webSessions(): EphemeralRepository;
 
+    /**
+     * サインインの失敗回数（総当たり対策）。キーは user:<ユーザー名> または ip:<IP アドレス>。
+     */
+    public function throttles(): EphemeralRepository;
+
     public function keys(): KeyRepository;
 
     /**

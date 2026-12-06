@@ -36,6 +36,7 @@ final class PdoStorage implements Storage
     private readonly PdoEphemeralRepository $challenges;
     private readonly PdoEphemeralRepository $authCodes;
     private readonly PdoEphemeralRepository $webSessions;
+    private readonly PdoEphemeralRepository $throttles;
     private readonly PdoKeyRepository $keys;
 
     public function __construct(private readonly PDO $pdo)
@@ -57,6 +58,7 @@ final class PdoStorage implements Storage
         $this->challenges = new PdoEphemeralRepository($this, 'challenges');
         $this->authCodes = new PdoEphemeralRepository($this, 'authCodes');
         $this->webSessions = new PdoEphemeralRepository($this, 'webSessions');
+        $this->throttles = new PdoEphemeralRepository($this, 'throttles');
         $this->keys = new PdoKeyRepository($this);
 
         // php -S ではリクエストごとに生成されるので、最新なら書き込みロックを取らない
@@ -122,6 +124,11 @@ final class PdoStorage implements Storage
     public function webSessions(): EphemeralRepository
     {
         return $this->webSessions;
+    }
+
+    public function throttles(): EphemeralRepository
+    {
+        return $this->throttles;
     }
 
     public function keys(): KeyRepository

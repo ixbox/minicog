@@ -51,7 +51,15 @@ final class CognitoService
         private readonly SrpStatus $srpStatus = new SrpStatus(enabled: false, required: false, gmpLoaded: false),
         private readonly ?SrpServer $srp = null,
     ) {
+        $this->throttle = new SignInThrottle($storage, $config);
     }
+
+    private readonly SignInThrottle $throttle;
+
+    /**
+     * 処理中のリクエストのクライアント IP（総当たり対策に使う）。インプロセス利用では null。
+     */
+    private ?string $clientIp = null;
 
     /**
      * Cognito で開発者の認証情報（SigV4）が必要な操作か。
@@ -66,13 +74,21 @@ final class CognitoService
         return method_exists($this, 'op' . $operation);
     }
 
-    public function call(string $operation, array $args): array
+    /**
+     * @param string|null $clientIp クライアントの IP アドレス（ClientIp で求めたもの）
+     */
+    public function call(string $operation, array $args, ?string $clientIp = null): array
     {
         if (!$this->supports($operation)) {
             throw new CognitoException('UnknownOperationException', "Operation $operation is not supported by MiniCog");
         }
 
-        return $this->{'op' . $operation}($args);
+        $this->clientIp = $clientIp;
+        try {
+            return $this->{'op' . $operation}($args);
+        } finally {
+            $this->clientIp = null;
+        }
     }
 
     // ==================================================================
@@ -166,10 +182,7 @@ final class CognitoService
             throw CognitoException::invalidParameter('SRP_A is not valid');
         }
 
-        $user = $this->users->get($username);
-        if (!$user['enabled']) {
-            throw CognitoException::notAuthorized('User is disabled.');
-        }
+        $user = $this->findForSignIn($username);
         if (!isset($user['srp'])) {
             // SRP を有効にする前に作ったユーザー。本物の Cognito では起きないので、理由が分かるメッセージにする
             throw CognitoException::notAuthorized(
@@ -201,15 +214,33 @@ final class CognitoService
      */
     private function authenticate(string $login, string $password): array
     {
-        $user = $this->users->get($login);
+        $user = $this->findForSignIn($login);
 
+        if (!$this->users->verifyPassword($user, $password)) {
+            $this->throttle->recordFailure($user['username'], $this->clientIp);
+            throw CognitoException::notAuthorized();
+        }
+        $this->throttle->recordSuccess($user['username']);
+        self::assertSignInStatus($user);
+
+        return $user;
+    }
+
+    /**
+     * サインインしようとしているユーザーを探す。IP 単位・ユーザー単位の総当たり対策と、無効化されたユーザーもここで弾く。
+     */
+    private function findForSignIn(string $login): array
+    {
+        $this->throttle->assertIpAllowed($this->clientIp);
+        $user = $this->users->find($login);
+        if ($user === null) {
+            $this->throttle->recordFailure(null, $this->clientIp);
+            throw CognitoException::userNotFound();
+        }
         if (!$user['enabled']) {
             throw CognitoException::notAuthorized('User is disabled.');
         }
-        if (!$this->users->verifyPassword($user, $password)) {
-            throw CognitoException::notAuthorized();
-        }
-        self::assertSignInStatus($user);
+        $this->throttle->assertUserAllowed($user['username']);
 
         return $user;
     }
@@ -342,6 +373,8 @@ final class CognitoService
             throw CognitoException::notAuthorized('Invalid session for the user, session is expired.');
         }
 
+        $this->throttle->assertIpAllowed($this->clientIp);
+        $this->throttle->assertUserAllowed($user['username']);
         if ($this->srp === null || !isset($user['srp']) || !hash_equals($srp['secretBlock'], $secretBlock)
             || !$this->srp->verifySignature(
                 $user['username'],
@@ -353,9 +386,11 @@ final class CognitoService
                 $timestamp,
                 $signature,
             )) {
+            $this->throttle->recordFailure($user['username'], $this->clientIp);
             throw CognitoException::notAuthorized();
         }
 
+        $this->throttle->recordSuccess($user['username']);
         self::assertSignInStatus($user);
         if ($user['status'] === UserPool::STATUS_FORCE_CHANGE_PASSWORD) {
             return $this->challenge($user, $client, 'NEW_PASSWORD_REQUIRED');

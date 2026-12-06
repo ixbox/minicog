@@ -22,6 +22,9 @@ final class Config
      * @param bool $logCodes 確認コードと一時パスワードをログに出すか
      * @param array{algorithm?: string, cost?: int, memory_cost?: int, time_cost?: int, threads?: int} $passwordHashing
      *        パスワードハッシュ。algorithm は bcrypt（既定。コスト 4 で速い）か argon2id。ほかのキーは password_hash() のオプション
+     * @param list<string> $trustedProxies X-Forwarded-For を信頼するプロキシ（IP アドレスまたは CIDR）
+     * @param bool $signInLockout 同じユーザーで 5 回続けて失敗したらロックする（Cognito と同じ）
+     * @param int|null $ipMaxFailures 15 分間にこの回数より多く失敗した IP アドレスを弾く。null なら弾かない
      * @param list<array{accessKeyId: string, secretAccessKey: string}> $adminCredentials
      *        指定すると、管理系の Cognito API（Admin* など）に SigV4 の署名を必須にする
      * @param array{users?: list<array>, groups?: list<array>} $seed 保存先が空のときに投入するユーザーとグループ（Seeder 参照）
@@ -47,6 +50,9 @@ final class Config
         public readonly bool $logCodes = true,
         public readonly array $adminCredentials = [],
         public readonly array $passwordHashing = [],
+        public readonly array $trustedProxies = [],
+        public readonly bool $signInLockout = true,
+        public readonly ?int $ipMaxFailures = null,
     ) {
     }
 
@@ -55,7 +61,7 @@ final class Config
         $known = [
             'userPoolId', 'userPoolName', 'baseUrl', 'issuer', 'clients', 'usernameAttributes',
             'aliasAttributes', 'passwordPolicy', 'fixedCode', 'accessTokenTtl', 'idTokenTtl', 'refreshTokenTtl',
-            'templatesDir', 'srp', 'seed', 'corsOrigins', 'logCodes', 'adminCredentials', 'passwordHashing',
+            'templatesDir', 'srp', 'seed', 'corsOrigins', 'logCodes', 'adminCredentials', 'passwordHashing', 'trustedProxies', 'signInLockout', 'ipMaxFailures',
         ];
 
         return new self(...array_intersect_key($config, array_flip($known)));
@@ -106,6 +112,18 @@ final class Config
         $hash = getenv('MINICOG_PASSWORD_HASH');
         if ($hash !== false && $hash !== '') {
             $config['passwordHashing']['algorithm'] = $hash;
+        }
+        $proxies = getenv('MINICOG_TRUSTED_PROXIES');
+        if ($proxies !== false && $proxies !== '') {
+            $config['trustedProxies'] = array_values(array_filter(array_map('trim', explode(',', $proxies))));
+        }
+        $lockout = getenv('MINICOG_SIGN_IN_LOCKOUT');
+        if ($lockout !== false && $lockout !== '') {
+            $config['signInLockout'] = filter_var($lockout, FILTER_VALIDATE_BOOL);
+        }
+        $ipMax = getenv('MINICOG_IP_MAX_FAILURES');
+        if ($ipMax !== false && $ipMax !== '') {
+            $config['ipMaxFailures'] = (int) $ipMax > 0 ? (int) $ipMax : null;
         }
         $logCodes = getenv('MINICOG_LOG_CODES');
         if ($logCodes !== false && $logCodes !== '') {

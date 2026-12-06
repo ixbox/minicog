@@ -191,6 +191,7 @@ final class StorageContractTest extends \PHPUnit\Framework\TestCase
         // 種類ごとに分かれている
         $this->assertNull($storage->challenges()->get('code-1'));
         $this->assertNull($storage->webSessions()->get('code-1'));
+        $this->assertNull($storage->throttles()->get('code-1'));
 
         $this->assertSame('alice', $codes->take('code-1')['username']);
         $this->assertNull($codes->take('code-1'));
@@ -281,6 +282,7 @@ final class StorageContractTest extends \PHPUnit\Framework\TestCase
         $storage->groups()->save(self::group('admins'));
         $storage->sessions()->create('jti-1', self::session('alice', 'hash-1', time() + 100));
         $storage->challenges()->put('challenge-1', ['name' => 'X'], 60);
+        $storage->throttles()->put('user:alice', ['count' => 1], 60);
         $storage->keys()->save(['kid' => 'kid-1', 'privateKey' => 'p', 'publicKey' => 'q']);
 
         $storage->clear();
@@ -288,6 +290,7 @@ final class StorageContractTest extends \PHPUnit\Framework\TestCase
         $this->assertSame(0, $storage->groups()->count());
         $this->assertNull($storage->sessions()->find('jti-1'));
         $this->assertNull($storage->challenges()->get('challenge-1'));
+        $this->assertNull($storage->throttles()->get('user:alice'));
         $this->assertNotNull($storage->keys()->get(), '署名鍵は残す');
 
         $storage->clear(keys: true);

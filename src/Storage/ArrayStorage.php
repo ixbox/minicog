@@ -17,7 +17,7 @@ use MiniCog\Storage\ArrayState\ArrayUserRepository;
  *   users        小文字のユーザー名 → ユーザー
  *   groups       グループ名 → グループ（members を含む）
  *   sessions     origin_jti → セッション
- *   challenges / authCodes / webSessions  キー → 一時データ（expiresAt を含む）
+ *   challenges / authCodes / webSessions / throttles  キー → 一時データ（expiresAt を含む）
  *   signingKey   署名鍵
  */
 abstract class ArrayStorage implements Storage
@@ -33,6 +33,7 @@ abstract class ArrayStorage implements Storage
     private readonly ArrayEphemeralRepository $challenges;
     private readonly ArrayEphemeralRepository $authCodes;
     private readonly ArrayEphemeralRepository $webSessions;
+    private readonly ArrayEphemeralRepository $throttles;
     private readonly ArrayKeyRepository $keys;
 
     public function __construct()
@@ -43,6 +44,7 @@ abstract class ArrayStorage implements Storage
         $this->challenges = new ArrayEphemeralRepository($this, 'challenges');
         $this->authCodes = new ArrayEphemeralRepository($this, 'authCodes');
         $this->webSessions = new ArrayEphemeralRepository($this, 'webSessions');
+        $this->throttles = new ArrayEphemeralRepository($this, 'throttles');
         $this->keys = new ArrayKeyRepository($this);
     }
 
@@ -76,6 +78,11 @@ abstract class ArrayStorage implements Storage
         return $this->webSessions;
     }
 
+    public function throttles(): EphemeralRepository
+    {
+        return $this->throttles;
+    }
+
     public function keys(): KeyRepository
     {
         return $this->keys;
@@ -104,7 +111,7 @@ abstract class ArrayStorage implements Storage
     public function clear(bool $keys = false): void
     {
         $this->write(function (array &$state) use ($keys) {
-            foreach (['users', 'groups', 'sessions', 'challenges', 'authCodes', 'webSessions'] as $key) {
+            foreach (['users', 'groups', 'sessions', 'challenges', 'authCodes', 'webSessions', 'throttles'] as $key) {
                 unset($state[$key]);
             }
             if ($keys) {
