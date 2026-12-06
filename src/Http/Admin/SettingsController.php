@@ -33,6 +33,7 @@ final class SettingsController extends AdminController
                 'sessions' => $this->storage->sessions()->countActive(),
             ],
             'kid' => $this->tokens->signingKey()['kid'],
+            'keysFromConfig' => $this->tokens->hasConfiguredKeys(),
             'endpoints' => [
                 'Cognito API' => $this->config->url('/'),
                 'Issuer' => $this->config->issuer(),

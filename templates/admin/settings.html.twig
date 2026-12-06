@@ -2,6 +2,7 @@
   context:
     counts      {users, groups, sessions}
     kid         署名鍵の kid
+    keysFromConfig  署名鍵を設定（signingKeys）で渡しているか
     endpoints   名前 → URL
 #}
 {% extends 'admin/_layout.html.twig' %}
@@ -54,7 +55,7 @@
         {% for name, url in endpoints %}
             <tr><th>{{ name }}</th><td><code class="wrap">{{ url }}</code></td></tr>
         {% endfor %}
-        <tr><th>署名鍵 kid</th><td><code class="wrap">{{ kid }}</code></td></tr>
+        <tr><th>署名鍵 kid</th><td><code class="wrap">{{ kid }}</code>{% if keysFromConfig %}（設定の signingKeys）{% endif %}</td></tr>
         </tbody>
     </table>
 </article>
@@ -91,10 +92,12 @@
         初期化すると、これらと進行中のログイン・認可コードをすべて消します。
     </p>
     <form method="post" action="/admin/reset" hx-confirm="すべてのユーザー、グループ、セッションを削除します。元に戻せません。">
+        {% if not keysFromConfig %}
         <label>
             <input type="checkbox" name="rotate_key" value="1">
             署名鍵も作り直す（発行済みのトークンはすべて検証できなくなり、アプリ側でキャッシュした JWKS も更新が必要になります）
         </label>
+        {% endif %}
         <button type="submit" class="danger">初期化する</button>
     </form>
 </article>

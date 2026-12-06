@@ -22,6 +22,8 @@ final class Config
      * @param bool $logCodes 確認コードと一時パスワードをログに出すか
      * @param array{algorithm?: string, cost?: int, memory_cost?: int, time_cost?: int, threads?: int} $passwordHashing
      *        パスワードハッシュ。algorithm は bcrypt（既定。コスト 4 で速い）か argon2id。ほかのキーは password_hash() のオプション
+     * @param list<array{file?: string, pem?: string, kid?: string}> $signingKeys
+     *        トークンの署名鍵。先頭で署名し、2 つめ以降は検証用（SigningKeys 参照）。空なら自動で作って保存先に置く
      * @param list<string> $trustedProxies X-Forwarded-For を信頼するプロキシ（IP アドレスまたは CIDR）
      * @param bool $signInLockout 同じユーザーで 5 回続けて失敗したらロックする（Cognito と同じ）
      * @param int|null $ipMaxFailures 15 分間にこの回数より多く失敗した IP アドレスを弾く。null なら弾かない
@@ -53,6 +55,7 @@ final class Config
         public readonly array $trustedProxies = [],
         public readonly bool $signInLockout = true,
         public readonly ?int $ipMaxFailures = null,
+        public readonly array $signingKeys = [],
     ) {
     }
 
@@ -61,7 +64,7 @@ final class Config
         $known = [
             'userPoolId', 'userPoolName', 'baseUrl', 'issuer', 'clients', 'usernameAttributes',
             'aliasAttributes', 'passwordPolicy', 'fixedCode', 'accessTokenTtl', 'idTokenTtl', 'refreshTokenTtl',
-            'templatesDir', 'srp', 'seed', 'corsOrigins', 'logCodes', 'adminCredentials', 'passwordHashing', 'trustedProxies', 'signInLockout', 'ipMaxFailures',
+            'templatesDir', 'srp', 'seed', 'corsOrigins', 'logCodes', 'adminCredentials', 'passwordHashing', 'trustedProxies', 'signInLockout', 'ipMaxFailures', 'signingKeys',
         ];
 
         return new self(...array_intersect_key($config, array_flip($known)));
@@ -112,6 +115,15 @@ final class Config
         $hash = getenv('MINICOG_PASSWORD_HASH');
         if ($hash !== false && $hash !== '') {
             $config['passwordHashing']['algorithm'] = $hash;
+        }
+        $keyFile = getenv('MINICOG_SIGNING_KEY_FILE');
+        $keyPem = getenv('MINICOG_SIGNING_KEY');
+        $previousFile = getenv('MINICOG_PREVIOUS_SIGNING_KEY_FILE');
+        if (($keyFile !== false && $keyFile !== '') || ($keyPem !== false && $keyPem !== '')) {
+            $config['signingKeys'] = [$keyFile !== false && $keyFile !== '' ? ['file' => $keyFile] : ['pem' => $keyPem]];
+            if ($previousFile !== false && $previousFile !== '') {
+                $config['signingKeys'][] = ['file' => $previousFile];
+            }
         }
         $proxies = getenv('MINICOG_TRUSTED_PROXIES');
         if ($proxies !== false && $proxies !== '') {

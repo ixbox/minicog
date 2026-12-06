@@ -11,7 +11,7 @@ use MiniCog\Storage\Storage;
 /**
  * Cognito 互換の ID / アクセス / リフレッシュトークンを発行・検証する。
  *
- * - ID・アクセストークンは RS256 の JWT。鍵はストアに保存し、初回に生成する。
+ * - ID・アクセストークンは RS256 の JWT。鍵は設定（signingKeys）で渡すか、なければ初回に生成して保存先に置く。
  * - リフレッシュトークンは不透明な文字列。state['sessions'][origin_jti] にハッシュを保存する。
  * - アクセストークンは origin_jti のセッションが残っている間だけ有効（GlobalSignOut / RevokeToken で失効）。
  */
@@ -21,11 +21,30 @@ final class TokenService
 
     private ?array $key = null;
 
+    /**
+     * 設定で渡した鍵（先頭が署名用）。空なら保存先の鍵を使う。
+     *
+     * @var list<array{kid: string, privateKey: string|null, publicKey: string}>
+     */
+    private readonly array $configuredKeys;
+
+    /**
+     * @throws \RuntimeException signingKeys の鍵が読めない場合
+     */
     public function __construct(
         private readonly Storage $storage,
         private readonly Config $config,
         private readonly UserPool $users,
     ) {
+        $this->configuredKeys = SigningKeys::load($config->signingKeys);
+    }
+
+    /**
+     * 署名鍵を設定で渡しているか。
+     */
+    public function hasConfiguredKeys(): bool
+    {
+        return $this->configuredKeys !== [];
     }
 
     // ------------------------------------------------------------------
@@ -39,6 +58,9 @@ final class TokenService
     {
         if ($this->key !== null) {
             return $this->key;
+        }
+        if ($this->configuredKeys !== []) {
+            return $this->key = $this->configuredKeys[0];
         }
 
         $keys = $this->storage->keys();
@@ -64,20 +86,26 @@ final class TokenService
         $this->key = null;
     }
 
+    /**
+     * 署名に使う鍵と、検証用に残している前の鍵を並べた JWKS。
+     */
     public function jwks(): array
     {
-        $key = $this->signingKey();
-        $details = openssl_pkey_get_details(openssl_pkey_get_public($key['publicKey']));
+        $keys = $this->configuredKeys !== [] ? $this->configuredKeys : [$this->signingKey()];
 
         return [
-            'keys' => [[
-                'alg' => 'RS256',
-                'e' => self::base64url($details['rsa']['e']),
-                'kid' => $key['kid'],
-                'kty' => 'RSA',
-                'n' => self::base64url($details['rsa']['n']),
-                'use' => 'sig',
-            ]],
+            'keys' => array_map(function (array $key) {
+                $details = openssl_pkey_get_details(openssl_pkey_get_public($key['publicKey']));
+
+                return [
+                    'alg' => 'RS256',
+                    'e' => self::base64url($details['rsa']['e']),
+                    'kid' => $key['kid'],
+                    'kty' => 'RSA',
+                    'n' => self::base64url($details['rsa']['n']),
+                    'use' => 'sig',
+                ];
+            }, $keys),
         ];
     }
 
