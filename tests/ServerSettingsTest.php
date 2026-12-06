@@ -112,6 +112,31 @@ final class ServerSettingsTest extends TestCase
         $this->assertTrue($config->logCodes);
     }
 
+    public function testCrossSiteFormSubmissionIsRejected(): void
+    {
+        $this->boot(['baseUrl' => 'https://idp.example.com']);
+        $this->minicog->createConfirmedUser('alice', 'password123');
+        $params = json_encode(['response_type' => 'code', 'client_id' => 'web', 'redirect_uri' => 'http://localhost:3000/cb', 'scope' => 'openid']);
+        $form = ['params' => $params, 'username' => 'alice', 'password' => 'password123'];
+
+        // 別サイトから
+        $this->assertSame(403, $this->formPost('/login', $form, ['Origin' => 'https://evil.example', 'Host' => 'idp.example.com'])->getStatusCode());
+        $this->assertSame(403, $this->formPost('/login', $form, ['Sec-Fetch-Site' => 'cross-site', 'Host' => 'idp.example.com'])->getStatusCode());
+        $this->assertSame(403, $this->formPost('/admin/users', ['username' => 'x'], ['Origin' => 'https://evil.example', 'Host' => 'idp.example.com'])->getStatusCode());
+        $this->assertSame(403, $this->formPost('/admin/reset', [], ['Origin' => 'null', 'Host' => 'idp.example.com'])->getStatusCode());
+
+        // 同じサイトから（ベース URL、またはリクエストの Host と一致）
+        $this->assertSame(302, $this->formPost('/login', $form, ['Origin' => 'https://idp.example.com', 'Host' => 'idp.example.com', 'Sec-Fetch-Site' => 'same-origin'])->getStatusCode());
+        $this->assertSame(302, $this->formPost('/login', $form, ['Origin' => 'http://minicog.internal:9229', 'Host' => 'minicog.internal:9229'])->getStatusCode());
+        $this->assertSame(303, $this->formPost('/admin/users', ['username' => ''], ['Origin' => 'https://idp.example.com:443', 'Host' => 'idp.example.com'])->getStatusCode());
+        // ブラウザ以外（ヘッダーなし）
+        $this->assertSame(302, $this->formPost('/login', $form)->getStatusCode());
+
+        // トークンエンドポイントは SPA から別オリジンで呼ばれるので対象外
+        $token = $this->formPost('/oauth2/token', ['grant_type' => 'authorization_code', 'code' => 'x', 'client_id' => 'web'], ['Origin' => 'https://app.example.com']);
+        $this->assertNotSame(403, $token->getStatusCode());
+    }
+
     public function testServerRejectsMemoryStorage(): void
     {
         putenv('MINICOG_STORAGE=memory:');
@@ -153,6 +178,16 @@ final class ServerSettingsTest extends TestCase
             $method,
             'http://localhost:9229' . $path,
             ['Content-Type' => 'application/x-www-form-urlencoded'],
+            http_build_query($form),
+        ));
+    }
+
+    private function formPost(string $path, array $form, array $headers = []): ResponseInterface
+    {
+        return $this->minicog->handle(new ServerRequest(
+            'POST',
+            'http://localhost:9229' . $path,
+            $headers + ['Content-Type' => 'application/x-www-form-urlencoded'],
             http_build_query($form),
         ));
     }

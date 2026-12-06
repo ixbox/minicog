@@ -11,6 +11,7 @@ use MiniCog\Http\Admin\AdminRoutes;
 use MiniCog\Http\Middleware\CorsMiddleware;
 use MiniCog\Http\Middleware\ErrorHandlerMiddleware;
 use MiniCog\Http\Middleware\ParseRequestMiddleware;
+use MiniCog\Http\Middleware\SameOriginFormMiddleware;
 use MiniCog\OAuth\OAuthController;
 use MiniCog\Srp\SrpStatus;
 use MiniCog\Storage\Storage;
@@ -58,6 +59,7 @@ final class App implements RequestHandlerInterface
             new CorsMiddleware($config),
             new ErrorHandlerMiddleware($logger),
             new ParseRequestMiddleware(),
+            new SameOriginFormMiddleware($config),
         ], $router);
     }
 
