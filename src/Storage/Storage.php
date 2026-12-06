@@ -6,7 +6,9 @@ namespace MiniCog\Storage;
  * MiniCog の永続化。データの種類ごとにリポジトリを持つ。
  *
  * 実装:
- *   - ArrayStorage: 状態全体を 1 つの配列として StoreInterface（FileStore / MemoryStore）に保存する
+ *   - FileStorage: 状態全体を 1 つの配列として JSON ファイルに保存する（ArrayStorage）
+ *   - MemoryStorage: 同じくプロセス内メモリに置く（ArrayStorage）
+ *   - PdoStorage: SQLite / PostgreSQL に保存する
  *
  * 各リポジトリのメソッドは、それぞれ単独で反映される。
  * 複数の操作をまとめて反映したい（途中で例外が起きたら何も反映しない）場合は transaction() で囲む。

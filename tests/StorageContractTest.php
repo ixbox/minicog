@@ -2,12 +2,11 @@
 
 namespace MiniCog\Tests;
 
-use MiniCog\Storage\ArrayStorage;
+use MiniCog\Storage\FileStorage;
+use MiniCog\Storage\MemoryStorage;
 use MiniCog\Storage\PdoStorage;
 use MiniCog\Storage\Storage;
 use MiniCog\Storage\StorageCopier;
-use MiniCog\Store\FileStore;
-use MiniCog\Store\MemoryStore;
 use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
@@ -27,12 +26,12 @@ final class StorageContractTest extends \PHPUnit\Framework\TestCase
     public static function storages(): array
     {
         $storages = [
-            'ArrayStorage(MemoryStore)' => [fn () => new ArrayStorage(new MemoryStore())],
-            'ArrayStorage(FileStore)' => [function () {
+            'MemoryStorage' => [fn () => new MemoryStorage()],
+            'FileStorage' => [function () {
                 $file = tempnam(sys_get_temp_dir(), 'minicog-storage-');
                 self::$files[] = $file;
 
-                return new ArrayStorage(new FileStore($file));
+                return new FileStorage($file);
             }],
             'PdoStorage(SQLite memory)' => [fn () => PdoStorage::connect('sqlite::memory:')],
             'PdoStorage(SQLite file)' => [function () {
@@ -300,9 +299,9 @@ final class StorageContractTest extends \PHPUnit\Framework\TestCase
     // ------------------------------------------------------------------
 
     #[DataProvider('storages')]
-    public function testCopyFromArrayStorage(callable $make): void
+    public function testCopyFromMemoryStorage(callable $make): void
     {
-        $from = new ArrayStorage(new MemoryStore());
+        $from = new MemoryStorage();
         $from->users()->save(self::user('alice', 'sub-a', 1, ['email' => 'alice@example.com']));
         $from->users()->save(self::user('bob', 'sub-b', 2));
         $from->groups()->save(self::group('admins'));
@@ -325,18 +324,18 @@ final class StorageContractTest extends \PHPUnit\Framework\TestCase
     }
 
     // ------------------------------------------------------------------
-    // ArrayStorage 固有: 既存のデータファイルの形式をそのまま読める
+    // FileStorage / MemoryStorage 固有: 既存のデータファイルの形式をそのまま読める
     // ------------------------------------------------------------------
 
-    public function testArrayStorageReadsExistingDataFormat(): void
+    public function testMemoryStorageReadsExistingDataFormat(): void
     {
-        $storage = new ArrayStorage(new MemoryStore([
+        $storage = new MemoryStorage([
             'users' => ['alice' => self::user('alice', 'sub-a', 1)],
             'groups' => ['admins' => self::group('admins') + ['members' => ['alice']]],
             'sessions' => ['jti-1' => self::session('alice', 'hash-1', time() + 100)],
             'webSessions' => ['cookie-1' => ['username' => 'alice', 'expiresAt' => time() + 100]],
             'signingKey' => ['kid' => 'kid-1', 'privateKey' => 'p', 'publicKey' => 'q'],
-        ]));
+        ]);
 
         $this->assertSame('sub-a', $storage->users()->findByUsername('alice')['attributes']['sub']);
         $this->assertSame(['admins'], array_column($storage->groups()->groupsOf('alice'), 'name'));

@@ -8,8 +8,8 @@ use MiniCog\Config;
 use MiniCog\MiniCog;
 use MiniCog\Srp\SrpServer;
 use MiniCog\Srp\SrpStatus;
-use MiniCog\Store\MemoryStore;
-use MiniCog\Store\StoreInterface;
+use MiniCog\Storage\MemoryStorage;
+use MiniCog\Storage\Storage;
 use MiniCog\Tests\Support\SrpClient;
 use Psr\Log\NullLogger;
 
@@ -240,7 +240,7 @@ final class SrpTest extends TestCase
     public function testExistingUsersGetVerifierOnPasswordSignIn(): void
     {
         $this->requireGmp();
-        $store = new MemoryStore();
+        $store = new MemoryStorage();
         $this->bootWith($store, srp: false);
         $this->minicog->createConfirmedUser('judy', 'password123');
 
@@ -256,7 +256,7 @@ final class SrpTest extends TestCase
     public function testPasswordChangeWhileSrpIsDisabledDropsVerifier(): void
     {
         $this->requireGmp();
-        $store = new MemoryStore();
+        $store = new MemoryStorage();
         $this->bootWith($store, srp: true);
         $this->minicog->createConfirmedUser('ken', 'password123');
         $this->assertArrayHasKey('srp', $this->storedUser('ken'));
@@ -311,7 +311,7 @@ final class SrpTest extends TestCase
 
     public function testEnabledWithoutGmpFallsBackToDisabled(): void
     {
-        $this->bootWith(new MemoryStore(), srp: true, gmpLoaded: false);
+        $this->bootWith(new MemoryStorage(), srp: true, gmpLoaded: false);
         $this->minicog->createConfirmedUser('niaj', 'password123');
         $this->assertArrayNotHasKey('srp', $this->storedUser('niaj'));
 
@@ -332,7 +332,7 @@ final class SrpTest extends TestCase
 
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('ext-gmp is not loaded');
-        new MiniCog($config, new MemoryStore(), new NullLogger(), SrpStatus::fromConfig($config, gmpLoaded: false));
+        new MiniCog($config, new MemoryStorage(), new NullLogger(), SrpStatus::fromConfig($config, gmpLoaded: false));
     }
 
     public function testStatus(): void
@@ -379,7 +379,7 @@ final class SrpTest extends TestCase
     /**
      * ストアを共有して起動し直す（SRP の有効・無効を切り替えたときの挙動を見る）。
      */
-    private function bootWith(StoreInterface $store, bool $srp, ?bool $gmpLoaded = null): void
+    private function bootWith(Storage $store, bool $srp, ?bool $gmpLoaded = null): void
     {
         $config = Config::fromArray(['userPoolId' => self::POOL_ID, 'fixedCode' => '123456', 'srp' => ['enabled' => $srp]]);
         $this->minicog = new MiniCog($config, $store, new NullLogger(), SrpStatus::fromConfig($config, $gmpLoaded));

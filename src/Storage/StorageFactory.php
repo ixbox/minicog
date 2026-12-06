@@ -2,14 +2,11 @@
 
 namespace MiniCog\Storage;
 
-use MiniCog\Store\FileStore;
-use MiniCog\Store\MemoryStore;
-
 /**
  * 保存先の指定（DSN）から Storage を作る。
  *
- *   file:<パス>                       JSON ファイル（ArrayStorage + FileStore）
- *   memory:                           プロセス内メモリ（ArrayStorage + MemoryStore）
+ *   file:<パス>                       JSON ファイル（FileStorage）
+ *   memory:                           プロセス内メモリ（MemoryStorage）
  *   sqlite:<パス>                     SQLite（PdoStorage）
  *   pgsql:host=...;dbname=...         PostgreSQL（PdoStorage）。PDO の DSN そのもの
  */
@@ -18,8 +15,8 @@ final class StorageFactory
     public static function fromDsn(string $dsn, ?string $user = null, ?string $password = null): Storage
     {
         return match (true) {
-            $dsn === 'memory:' => new ArrayStorage(new MemoryStore()),
-            str_starts_with($dsn, 'file:') => new ArrayStorage(new FileStore(substr($dsn, strlen('file:')))),
+            $dsn === 'memory:' => new MemoryStorage(),
+            str_starts_with($dsn, 'file:') => new FileStorage(substr($dsn, strlen('file:'))),
             str_starts_with($dsn, 'sqlite:'), str_starts_with($dsn, 'pgsql:') => PdoStorage::connect($dsn, $user, $password),
             default => throw new \InvalidArgumentException(
                 "Unsupported storage: $dsn (file:<path>, memory:, sqlite:<path>, pgsql:host=...;dbname=...)",

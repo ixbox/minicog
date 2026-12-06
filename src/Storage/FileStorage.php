@@ -1,22 +1,24 @@
 <?php
 
-namespace MiniCog\Store;
+namespace MiniCog\Storage;
 
 /**
  * JSON ファイルに状態を保持する。flock で排他制御するので、
  * サーバーとインプロセス利用で同じファイルを共有できる。
  */
-final class FileStore implements StoreInterface
+final class FileStorage extends ArrayStorage
 {
     public function __construct(private readonly string $path)
     {
+        parent::__construct();
+
         $dir = dirname($path);
         if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
             throw new \RuntimeException("Cannot create directory: $dir");
         }
     }
 
-    public function read(): array
+    protected function readState(): array
     {
         if (!file_exists($this->path)) {
             return [];
@@ -33,7 +35,7 @@ final class FileStore implements StoreInterface
         }
     }
 
-    public function update(callable $callback): mixed
+    protected function updateState(callable $fn): mixed
     {
         $handle = $this->open('c+');
         try {
@@ -42,7 +44,7 @@ final class FileStore implements StoreInterface
             }
 
             $state = $this->decode(stream_get_contents($handle));
-            $result = $callback($state);
+            $result = $fn($state);
 
             ftruncate($handle, 0);
             rewind($handle);

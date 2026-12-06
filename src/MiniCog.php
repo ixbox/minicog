@@ -9,12 +9,10 @@ use MiniCog\Cognito\UserPool;
 use MiniCog\Http\App;
 use MiniCog\Srp\SrpServer;
 use MiniCog\Srp\SrpStatus;
-use MiniCog\Storage\ArrayStorage;
+use MiniCog\Storage\FileStorage;
+use MiniCog\Storage\MemoryStorage;
 use MiniCog\Storage\Storage;
 use MiniCog\Storage\StorageFactory;
-use MiniCog\Store\FileStore;
-use MiniCog\Store\MemoryStore;
-use MiniCog\Store\StoreInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Server\RequestHandlerInterface;
@@ -42,21 +40,19 @@ final class MiniCog implements RequestHandlerInterface
     public readonly TokenService $tokens;
     public readonly CognitoService $cognito;
     public readonly SrpStatus $srp;
-    public readonly Storage $storage;
     private readonly App $app;
 
     /**
-     * @param StoreInterface|Storage $storage 状態の保存先。StoreInterface（FileStore / MemoryStore）は ArrayStorage で包む
+     * @param Storage $storage 状態の保存先（FileStorage / MemoryStorage / PdoStorage）
      * @param SrpStatus|null $srp 省略すると設定と GMP 拡張の有無から決める（テストで GMP の有無を固定するときに渡す）
      * @throws \RuntimeException srp.required なのに SRP を使えない場合
      */
     public function __construct(
         public readonly Config $config,
-        StoreInterface|Storage $storage = new MemoryStore(),
+        public readonly Storage $storage = new MemoryStorage(),
         LoggerInterface $logger = new NullLogger(),
         ?SrpStatus $srp = null,
     ) {
-        $this->storage = $storage instanceof Storage ? $storage : new ArrayStorage($storage);
         $this->srp = $srp ?? SrpStatus::fromConfig($config);
         $this->srp->assertBootable();
         $srpServer = $this->srp->available() ? new SrpServer($config->userPoolId) : null;
@@ -76,8 +72,8 @@ final class MiniCog implements RequestHandlerInterface
     {
         $storage = match (true) {
             isset($config['storage']) => StorageFactory::fromDsn($config['storage']),
-            isset($config['dataFile']) => new FileStore($config['dataFile']),
-            default => new MemoryStore(),
+            isset($config['dataFile']) => new FileStorage($config['dataFile']),
+            default => new MemoryStorage(),
         };
 
         return new self(Config::fromArray($config), $storage, $logger ?? new NullLogger());
