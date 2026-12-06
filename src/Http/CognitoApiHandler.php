@@ -21,9 +21,14 @@ final class CognitoApiHandler implements RequestHandlerInterface
     ) {
     }
 
+    /**
+     * Cognito と同じく、POST / に X-Amz-Target を付けたリクエストだけを API として扱う。
+     */
     public static function accepts(ServerRequestInterface $request): bool
     {
-        return $request->getMethod() === 'POST' && $request->hasHeader('X-Amz-Target');
+        return $request->getMethod() === 'POST'
+            && $request->hasHeader('X-Amz-Target')
+            && in_array($request->getUri()->getPath(), ['', '/'], true);
     }
 
     public function handle(ServerRequestInterface $request): ResponseInterface

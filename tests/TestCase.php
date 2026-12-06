@@ -6,7 +6,9 @@ use Aws\CognitoIdentityProvider\CognitoIdentityProviderClient;
 use Aws\CognitoIdentityProvider\Exception\CognitoIdentityProviderException;
 use Firebase\JWT\JWK;
 use Firebase\JWT\JWT;
+use MiniCog\Config;
 use MiniCog\MiniCog;
+use MiniCog\Storage\StorageFactory;
 
 abstract class TestCase extends \PHPUnit\Framework\TestCase
 {
@@ -31,14 +33,14 @@ abstract class TestCase extends \PHPUnit\Framework\TestCase
             'userPoolId' => self::POOL_ID,
             'fixedCode' => '123456',
         ];
-        $storage = getenv('MINICOG_TEST_STORAGE');
-        if ($storage !== false && $storage !== '' && !isset($config['dataFile'])) {
-            $config['storage'] = $storage;
-        }
-
-        $this->minicog = MiniCog::create($config);
-        if (isset($config['storage'])) {
-            $this->minicog->storage->clear(keys: true);
+        $dsn = getenv('MINICOG_TEST_STORAGE');
+        if ($dsn !== false && $dsn !== '' && !isset($config['dataFile']) && !isset($config['storage'])) {
+            // 起動（シードの投入）より前に中身を消す
+            $storage = StorageFactory::fromDsn($dsn);
+            $storage->clear(keys: true);
+            $this->minicog = new MiniCog(Config::fromArray($config), $storage);
+        } else {
+            $this->minicog = MiniCog::create($config);
         }
         $this->client = new CognitoIdentityProviderClient([
             'region' => 'ap-northeast-1',

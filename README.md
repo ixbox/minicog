@@ -110,8 +110,10 @@ volumes:
 | `MINICOG_ISSUER` | `{baseUrl}/{userPoolId}` | JWT の `iss` を上書きする |
 | `MINICOG_FIXED_CODE` | ランダム 6 桁 | 確認コードを固定する（E2E テスト向け） |
 | `MINICOG_TEMPLATES_DIR` | なし | 同梱の Twig テンプレートを上書きするディレクトリ（[画面の差し替え](#画面の差し替え)） |
-| `MINICOG_SRP` | なし | `1` にすると SRP 認証（`USER_SRP_AUTH`）を有効にする。gmp 拡張が必要（[SRP 認証](#srp-認証)） |
-| `MINICOG_SRP_REQUIRED` | なし | `1` にすると、gmp 拡張がないときに起動を失敗させる。`MINICOG_SRP` も有効になる |
+| `MINICOG_SRP` | gmp 拡張があれば有効 | `0` で SRP 認証（`USER_SRP_AUTH`）を無効、`1` で明示的に有効にする（[SRP 認証](#srp-認証)） |
+| `MINICOG_SRP_REQUIRED` | なし | `1` にすると、gmp 拡張がないときに起動を失敗させる |
+| `MINICOG_CORS_ORIGINS` | すべて許可 | CORS で許可するオリジンをカンマ区切りで指定する（例: `https://app.example.com`）。`*` はすべて許可 |
+| `MINICOG_LOG_CODES` | `1` | `0` にすると、確認コードと一時パスワードをログに出さない |
 | `MINICOG_DEBUG` | なし | `1` にすると API 呼び出しをログに出す |
 
 `clients` を設定しない場合は、どの `ClientId` も秘密鍵なしのクライアントとして受け付けます。
@@ -145,18 +147,48 @@ php minicog.phar --data ./minicog-data.json --copy-to sqlite:./minicog.db
 php minicog.phar --storage sqlite:./minicog.db
 ```
 
+### シード
+
+設定ファイルの `seed` に、ユーザーとグループを書いておけます。
+保存先が空（ユーザーもグループもない）のときに、起動時に投入します。
+管理画面でデータを初期化すると、次のリクエストで投入し直します。
+チームや CI で同じ状態から始めたいときに使います。
+
+```json
+{
+  "seed": {
+    "groups": [{ "name": "admins", "description": "管理者", "precedence": 1 }],
+    "users": [
+      { "username": "alice", "password": "password123", "attributes": { "email": "alice@example.com" }, "groups": ["admins"] },
+      { "username": "bob", "password": "Temp1234!", "status": "FORCE_CHANGE_PASSWORD" }
+    ]
+  }
+}
+```
+
+- `status` を省略すると `CONFIRMED` で作ります。`FORCE_CHANGE_PASSWORD` にすると、初回のサインインでパスワードの変更を求めます。
+- `email` / `phone_number` を指定して `email_verified` / `phone_number_verified` を省略した場合は、検証済みとして作ります。
+- パスワードポリシーに合わないなど、投入できない内容があれば起動を失敗させます。途中まで投入することはありません。
+
+### 共有環境で使う
+
+チームで共有する環境や本番では、次も設定してください。
+
+- `MINICOG_BASE_URL` を `https://` にすると、ログイン画面と管理画面の Cookie に `Secure` を付けます。
+- `MINICOG_CORS_ORIGINS` で、ブラウザから呼ぶアプリのオリジンだけを許可します。
+- `MINICOG_LOG_CODES=0` で、確認コードと一時パスワードをログに出さないようにします。
+- 管理画面（`/admin` 以下）は、nginx や ALB などのリバースプロキシで、社内からのアクセスだけに制限してください。
+- サーバーとして起動する場合、保存先に `memory:` は使えません（リクエストのたびに状態が消えるため、起動時にエラーにします）。
+
 ### SRP 認証
 
-Amplify や amazon-cognito-identity-js が既定で使う `USER_SRP_AUTH` は、オプトインです。
-次の両方を満たすときだけ使えます。
+Amplify や amazon-cognito-identity-js が既定で使う `USER_SRP_AUTH` は、PHP に gmp 拡張が入っていれば、設定なしで使えます（Docker イメージには入っています）。
 
-- `MINICOG_SRP=1`（設定ファイルでは `"srp": { "enabled": true }`）
-- PHP に gmp 拡張が入っている（Docker イメージには入っています）
-
-設定で有効にしても gmp 拡張がない場合は、SRP を無効にしたまま起動します。
-起動時のログ（phar）と管理画面の設定ページに理由が出ます。
-`USER_SRP_AUTH` は `InvalidParameterException` になります。
-gmp 拡張がないときに起動を失敗させたい場合は、`MINICOG_SRP_REQUIRED=1`（`"srp": { "required": true }`）を指定します。
+- gmp 拡張がない場合は、SRP を無効にして起動します。管理画面の設定ページに理由が出ます。
+- `USER_SRP_AUTH` を送ると `InvalidParameterException` になります。Amplify では `authFlowType: "USER_PASSWORD_AUTH"` を指定してください。
+- 使わない場合は `MINICOG_SRP=0`（設定ファイルでは `"srp": { "enabled": false }`）を指定します。
+- `MINICOG_SRP=1` で明示的に有効にしたのに gmp 拡張がない場合は、起動時のログ（phar）に警告を出します。
+- gmp 拡張がないときに起動を失敗させたい場合は、`MINICOG_SRP_REQUIRED=1`（`"srp": { "required": true }`）を指定します。
 
 SRP では、パスワードから作った verifier をユーザーごとに保存します。
 
@@ -286,7 +318,7 @@ new CognitoIdentityProviderClient({
 Amplify.configure({
   Auth: { Cognito: { userPoolId: "ap-northeast-1_minicog", userPoolClientId: "web", userPoolEndpoint: "http://localhost:9229" } },
 });
-// MINICOG_SRP=1 なら既定の SRP（USER_SRP_AUTH）のまま使える
+// gmp 拡張があれば、既定の SRP（USER_SRP_AUTH）のまま使える
 await signIn({ username, password });
 // SRP を有効にしていない場合は USER_PASSWORD_AUTH を指定する
 await signIn({ username, password, options: { authFlowType: "USER_PASSWORD_AUTH" } });

@@ -25,7 +25,7 @@ final class StorageFactory
     }
 
     /**
-     * 環境変数から作る。
+     * 環境変数から作る（サーバー用。memory: は拒否する）。
      *
      *   MINICOG_STORAGE      保存先の DSN（指定すると MINICOG_DATA_FILE より優先）
      *   MINICOG_DATA_FILE    JSON ファイルの保存先（file:<パス> と同じ）
@@ -33,7 +33,16 @@ final class StorageFactory
      */
     public static function fromEnv(string $defaultDataFile): Storage
     {
-        return self::fromDsn(self::dsnFromEnv($defaultDataFile), self::env('MINICOG_DB_USER'), self::env('MINICOG_DB_PASSWORD'));
+        $dsn = self::dsnFromEnv($defaultDataFile);
+        // サーバー（php -S など）ではリクエストごとに生成し直すので、メモリに置くと毎回消える
+        if ($dsn === 'memory:') {
+            throw new \InvalidArgumentException(
+                'MINICOG_STORAGE=memory: cannot be used with the server because state is lost on every request. '
+                . 'Use file:<path>, sqlite:<path> or pgsql:host=...;dbname=... (memory: is for in-process use only).',
+            );
+        }
+
+        return self::fromDsn($dsn, self::env('MINICOG_DB_USER'), self::env('MINICOG_DB_PASSWORD'));
     }
 
     public static function dsnFromEnv(string $defaultDataFile): string

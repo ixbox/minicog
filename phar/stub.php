@@ -30,8 +30,8 @@ $usage = <<<'TXT'
       --version              バージョンを表示する
 
     そのほかの設定は環境変数で指定します（MINICOG_USER_POOL_ID, MINICOG_BASE_URL,
-    MINICOG_ISSUER, MINICOG_FIXED_CODE, MINICOG_SRP, MINICOG_SRP_REQUIRED, MINICOG_DB_USER,
-    MINICOG_DB_PASSWORD, MINICOG_DEBUG）。
+    MINICOG_ISSUER, MINICOG_FIXED_CODE, MINICOG_SRP, MINICOG_SRP_REQUIRED, MINICOG_CORS_ORIGINS,
+    MINICOG_LOG_CODES, MINICOG_DB_USER, MINICOG_DB_PASSWORD, MINICOG_DEBUG）。
 
     TXT;
 
@@ -128,6 +128,14 @@ if (isset($options['copy-to'])) {
         MiniCog\Storage\StorageFactory::redact($to),
     ));
     exit(0);
+}
+
+// 設定全体（シードを含む）を確かめる。保存先が空ならここでシードを投入する
+try {
+    new MiniCog\MiniCog(MiniCog\Config::fromEnv(), $storage);
+} catch (Throwable $e) {
+    fwrite(STDERR, "Cannot start MiniCog: {$e->getMessage()}\n");
+    exit(1);
 }
 
 $phar = realpath(__FILE__);

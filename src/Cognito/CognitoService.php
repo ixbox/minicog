@@ -596,7 +596,7 @@ final class CognitoService
         } else {
             $password = $args['TemporaryPassword'] ?? self::temporaryPassword();
             $user = $this->users->create($username, $password, $attributes, UserPool::STATUS_FORCE_CHANGE_PASSWORD);
-            if (!isset($args['TemporaryPassword'])) {
+            if (!isset($args['TemporaryPassword']) && $this->config->logCodes) {
                 $this->logger->info('[MiniCog] AdminCreateUser temporary password', [
                     'username' => $user['username'],
                     'temporaryPassword' => $password,
@@ -971,6 +971,9 @@ final class CognitoService
 
     private function logCode(string $purpose, array $user, string $code): void
     {
+        if (!$this->config->logCodes) {
+            return;
+        }
         $this->logger->info("[MiniCog] $purpose code", [
             'username' => $user['username'],
             'email' => $user['attributes']['email'] ?? null,

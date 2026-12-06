@@ -229,7 +229,7 @@ final class SrpTest extends TestCase
 
     public function testVerifierIsCreatedOnlyWhenSrpIsAvailable(): void
     {
-        $this->boot();
+        $this->boot(['srp' => ['enabled' => false]]);
         $this->minicog->createConfirmedUser('ivan', 'password123');
         $this->assertArrayNotHasKey('srp', $this->storedUser('ivan'));
 
@@ -298,13 +298,25 @@ final class SrpTest extends TestCase
     // SRP が使えない場合（GMP の有無にかかわらず動く）
     // ------------------------------------------------------------------
 
-    public function testDisabledByDefault(): void
+    public function testEnabledByDefaultWhenGmpIsLoaded(): void
     {
+        $this->requireGmp();
         $this->boot();
         $this->minicog->createConfirmedUser('mallory', 'password123');
 
+        $this->assertSame('enabled', $this->minicog->srp->describe());
+        $this->assertArrayHasKey('srp', $this->storedUser('mallory'));
+        $this->assertContains('ALLOW_USER_SRP_AUTH', $this->explicitAuthFlows(self::CLIENT_ID));
+        $this->assertArrayHasKey('AccessToken', $this->srpLogin('mallory', 'password123'));
+    }
+
+    public function testDisabledByConfig(): void
+    {
+        $this->boot(['srp' => ['enabled' => false]]);
+        $this->minicog->createConfirmedUser('mallory', 'password123');
+
         $e = $this->expectCognitoError('InvalidParameterException', fn () => $this->initiateSrp('mallory', new FakeSrpA()));
-        $this->assertStringContainsString('not enabled', $e->getAwsErrorMessage());
+        $this->assertStringContainsString('disabled in MiniCog config', $e->getAwsErrorMessage());
         $this->assertNotContains('ALLOW_USER_SRP_AUTH', $this->explicitAuthFlows(self::CLIENT_ID));
         $this->assertSame('disabled', $this->minicog->srp->describe());
     }
@@ -339,9 +351,16 @@ final class SrpTest extends TestCase
     {
         $status = static fn (array $srp, bool $gmp) => SrpStatus::fromConfig(Config::fromArray(['srp' => $srp]), gmpLoaded: $gmp);
 
-        $this->assertSame('disabled', $status([], true)->describe());
+        // 既定は GMP があれば有効。GMP がなくても警告はしない
+        $this->assertSame('enabled', $status([], true)->describe());
+        $this->assertSame('disabled (ext-gmp is not loaded)', $status([], false)->describe());
+        $this->assertFalse($status([], false)->misconfigured());
+
+        $this->assertSame('disabled', $status(['enabled' => false], true)->describe());
         $this->assertSame('enabled', $status(['enabled' => true], true)->describe());
+        // 明示的に有効にしたのに GMP がなければ警告する
         $this->assertSame('disabled (ext-gmp is not loaded)', $status(['enabled' => true], false)->describe());
+        $this->assertTrue($status(['enabled' => true], false)->misconfigured());
         // required は enabled を含む
         $this->assertTrue($status(['required' => true], true)->available());
     }
@@ -352,6 +371,8 @@ final class SrpTest extends TestCase
         putenv('MINICOG_SRP_REQUIRED=false');
         try {
             $this->assertSame(['enabled' => true, 'required' => false], Config::fromEnv()->srp);
+            putenv('MINICOG_SRP=0');
+            $this->assertSame(['enabled' => false, 'required' => false], Config::fromEnv()->srp);
         } finally {
             putenv('MINICOG_SRP');
             putenv('MINICOG_SRP_REQUIRED');

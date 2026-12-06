@@ -116,7 +116,7 @@ final class OAuthController
         $this->storage->webSessions()->put($sessionId, ['username' => $user['username']], 3600);
 
         return $this->completeAuthorization($user, $params)
-            ->withAddedHeader('Set-Cookie', self::SESSION_COOKIE . "=$sessionId; Path=/; HttpOnly; SameSite=Lax");
+            ->withAddedHeader('Set-Cookie', self::SESSION_COOKIE . "=$sessionId; " . $this->config->cookieAttributes());
     }
 
     public function logout(ServerRequestInterface $request): ResponseInterface
@@ -127,7 +127,7 @@ final class OAuthController
             $this->storage->webSessions()->delete($cookie);
         }
 
-        $clear = self::SESSION_COOKIE . '=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax';
+        $clear = self::SESSION_COOKIE . '=; Max-Age=0; ' . $this->config->cookieAttributes();
 
         if (isset($params['logout_uri'])) {
             $client = $this->config->client((string) ($params['client_id'] ?? ''));

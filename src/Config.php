@@ -18,7 +18,10 @@ final class Config
      * @param array{MinimumLength?: int, RequireUppercase?: bool, RequireLowercase?: bool, RequireNumbers?: bool, RequireSymbols?: bool} $passwordPolicy
      * @param string|null $fixedCode 確認コードを固定値にする（E2E テスト向け）。null ならランダム 6 桁
      * @param string|null $templatesDir 同梱テンプレートを上書きする Twig テンプレートのディレクトリ
-     * @param array{enabled?: bool, required?: bool} $srp SRP 認証（USER_SRP_AUTH）。GMP 拡張が必要（SrpStatus 参照）
+     * @param list<string>|null $corsOrigins CORS で許可するオリジン。null ならすべて許可する
+     * @param bool $logCodes 確認コードと一時パスワードをログに出すか
+     * @param array{users?: list<array>, groups?: list<array>} $seed 保存先が空のときに投入するユーザーとグループ（Seeder 参照）
+     * @param array{enabled?: bool, required?: bool} $srp SRP 認証（USER_SRP_AUTH）。既定は GMP 拡張があれば有効（SrpStatus 参照）
      */
     public function __construct(
         public readonly string $userPoolId = 'ap-northeast-1_minicog',
@@ -35,6 +38,9 @@ final class Config
         public readonly int $refreshTokenTtl = 2592000,
         public readonly ?string $templatesDir = null,
         public readonly array $srp = [],
+        public readonly array $seed = [],
+        public readonly ?array $corsOrigins = null,
+        public readonly bool $logCodes = true,
     ) {
     }
 
@@ -43,7 +49,7 @@ final class Config
         $known = [
             'userPoolId', 'userPoolName', 'baseUrl', 'issuer', 'clients', 'usernameAttributes',
             'aliasAttributes', 'passwordPolicy', 'fixedCode', 'accessTokenTtl', 'idTokenTtl', 'refreshTokenTtl',
-            'templatesDir', 'srp',
+            'templatesDir', 'srp', 'seed', 'corsOrigins', 'logCodes',
         ];
 
         return new self(...array_intersect_key($config, array_flip($known)));
@@ -79,6 +85,15 @@ final class Config
             }
         }
 
+        $origins = getenv('MINICOG_CORS_ORIGINS');
+        if ($origins !== false && $origins !== '') {
+            $config['corsOrigins'] = $origins === '*' ? null : array_values(array_filter(array_map('trim', explode(',', $origins))));
+        }
+        $logCodes = getenv('MINICOG_LOG_CODES');
+        if ($logCodes !== false && $logCodes !== '') {
+            $config['logCodes'] = filter_var($logCodes, FILTER_VALIDATE_BOOL);
+        }
+
         foreach (['MINICOG_SRP' => 'enabled', 'MINICOG_SRP_REQUIRED' => 'required'] as $name => $key) {
             $value = getenv($name);
             if ($value !== false && $value !== '') {
@@ -97,6 +112,24 @@ final class Config
     public function issuer(): string
     {
         return $this->issuer ?? rtrim($this->baseUrl, '/') . '/' . $this->userPoolId;
+    }
+
+    /**
+     * Cookie の属性。ベース URL が https なら Secure を付ける。
+     */
+    public function cookieAttributes(string $path = '/'): string
+    {
+        $attributes = "Path=$path; HttpOnly; SameSite=Lax";
+
+        return str_starts_with(strtolower($this->baseUrl), 'https://') ? "$attributes; Secure" : $attributes;
+    }
+
+    /**
+     * CORS でこのオリジンを許可するか。
+     */
+    public function allowsOrigin(string $origin): bool
+    {
+        return $this->corsOrigins === null || in_array($origin, $this->corsOrigins, true);
     }
 
     public function url(string $path): string

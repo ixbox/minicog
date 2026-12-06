@@ -3,6 +3,7 @@
 namespace MiniCog\Http\Middleware;
 
 use GuzzleHttp\Psr7\Response;
+use MiniCog\Config;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\MiddlewareInterface;
@@ -14,6 +15,13 @@ use Psr\Http\Server\RequestHandlerInterface;
  */
 final class CorsMiddleware implements MiddlewareInterface
 {
+    /**
+     * @param Config $config corsOrigins で許可するオリジンを決める（省略時はすべて許可）
+     */
+    public function __construct(private readonly Config $config = new Config())
+    {
+    }
+
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
         $response = $request->getMethod() === 'OPTIONS'
@@ -21,7 +29,7 @@ final class CorsMiddleware implements MiddlewareInterface
             : $handler->handle($request);
 
         $origin = $request->getHeaderLine('Origin');
-        if ($origin === '') {
+        if ($origin === '' || !$this->config->allowsOrigin($origin)) {
             return $response;
         }
 

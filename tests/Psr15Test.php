@@ -42,6 +42,24 @@ final class Psr15Test extends TestCase
         $this->assertSame(200, $response->getStatusCode());
     }
 
+    public function testCognitoApiIsServedOnlyAtRoot(): void
+    {
+        $request = fn (string $path) => new Request('POST', "http://localhost$path", [
+            'Content-Type' => 'application/x-amz-json-1.1',
+            'X-Amz-Target' => 'AWSCognitoIdentityProviderService.DescribeUserPool',
+        ], json_encode(['UserPoolId' => self::POOL_ID]));
+
+        $this->assertSame(200, $this->minicog->handle($request('/'))->getStatusCode());
+        $this->assertSame(200, $this->minicog->handle($request(''))->getStatusCode());
+
+        // ほかのパスでは API として扱わない（管理画面のパスをプロキシで塞いでも、API の挙動は変わらない）
+        foreach (['/admin', '/admin/users', '/oauth2/token', '/x'] as $path) {
+            $response = $this->minicog->handle($request($path));
+            $this->assertNotSame(200, $response->getStatusCode(), $path);
+            $this->assertStringNotContainsString('UserPool', (string) $response->getBody(), $path);
+        }
+    }
+
     public function testPipelineRunsMiddlewaresInOrder(): void
     {
         $log = [];

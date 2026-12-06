@@ -26,7 +26,8 @@
             <tr><th>SRP 認証</th><td>
                 {% if srp.available() %}有効（USER_SRP_AUTH）
                 {% elseif srp.misconfigured() %}<mark>無効: ext-gmp が読み込まれていません（設定では有効）</mark>
-                {% else %}無効（MINICOG_SRP=1 で有効）{% endif %}
+                {% elseif srp.enabled is same as(false) %}無効（設定で無効にしています）
+                {% else %}無効: ext-gmp が読み込まれていません{% endif %}
             </td></tr>
             </tbody>
         </table>

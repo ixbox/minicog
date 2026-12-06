@@ -16,8 +16,8 @@ services:
       # MINICOG_CONFIG: /config/minicog.json
       # MINICOG_USER_POOL_ID: ap-northeast-1_minicog
       # MINICOG_FIXED_CODE: "123456"
-      # SRP 認証（USER_SRP_AUTH）を使う場合。Amplify の既定の signIn がそのまま通る
-      # MINICOG_SRP: "1"
+      # SRP 認証（USER_SRP_AUTH）はイメージに gmp が入っているので既定で有効。使わない場合は 0
+      # MINICOG_SRP: "0"
       # 保存先を SQLite / PostgreSQL にする場合（既定は /data/minicog.json）
       # MINICOG_STORAGE: sqlite:/data/minicog.db
       # MINICOG_STORAGE: pgsql:host=postgres;dbname=minicog

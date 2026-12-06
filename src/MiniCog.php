@@ -61,6 +61,8 @@ final class MiniCog implements RequestHandlerInterface
         $this->tokens = new TokenService($this->storage, $config, $this->users);
         $this->cognito = new CognitoService($config, $this->users, $this->tokens, $this->storage, $logger, $this->srp, $srpServer);
         $this->app = new App($config, $this->cognito, $this->users, $this->tokens, $this->storage, $logger, $this->srp);
+
+        Seeder::apply($config->seed, $this->storage, $this->users);
     }
 
     /**

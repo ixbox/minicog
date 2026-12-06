@@ -7,18 +7,21 @@ use MiniCog\Config;
 /**
  * SRP 認証（USER_SRP_AUTH）を使えるかどうか。
  *
- * 次の両方を満たすときだけ使える（クライアント単位の許可は explicitAuthFlows で別に判定する）。
- *   - 設定で有効になっている（srp.enabled / MINICOG_SRP=1）
- *   - GMP 拡張が読み込まれている
+ * 既定（srp.enabled を指定しない）では、GMP 拡張が読み込まれていれば使える。
+ *   - srp.enabled = false（MINICOG_SRP=0）: 使わない
+ *   - srp.enabled = true（MINICOG_SRP=1）: 使う。GMP がなければ警告して無効にする
+ *   - srp.required = true（MINICOG_SRP_REQUIRED=1）: 使う。GMP がなければ起動を失敗させる
+ *     （MiniCog のコンストラクタが例外を投げる）
  *
- * 有効にしたのに GMP がない場合は、SRP を無効にして起動を続ける。
- * srp.required（MINICOG_SRP_REQUIRED=1）なら、起動を失敗させる（MiniCog のコンストラクタが例外を投げる）。
- * required は enabled を含む（required だけ指定しても有効になる）。
+ * クライアント単位の許可は explicitAuthFlows で別に判定する。
  */
 final class SrpStatus
 {
+    /**
+     * @param bool|null $enabled null なら自動（GMP があれば使う）
+     */
     public function __construct(
-        public readonly bool $enabled,
+        public readonly ?bool $enabled,
         public readonly bool $required,
         public readonly bool $gmpLoaded,
     ) {
@@ -30,9 +33,10 @@ final class SrpStatus
     public static function fromConfig(Config $config, ?bool $gmpLoaded = null): self
     {
         $required = (bool) ($config->srp['required'] ?? false);
+        $enabled = $config->srp['enabled'] ?? null;
 
         return new self(
-            enabled: $required || (bool) ($config->srp['enabled'] ?? false),
+            enabled: $required ? true : ($enabled === null ? null : (bool) $enabled),
             required: $required,
             gmpLoaded: $gmpLoaded ?? extension_loaded('gmp'),
         );
@@ -40,15 +44,15 @@ final class SrpStatus
 
     public function available(): bool
     {
-        return $this->enabled && $this->gmpLoaded;
+        return $this->enabled !== false && $this->gmpLoaded;
     }
 
     /**
-     * 設定で有効にしたのに使えない（GMP がない）。
+     * 設定で明示的に有効にしたのに使えない（GMP がない）。警告の対象。
      */
     public function misconfigured(): bool
     {
-        return $this->enabled && !$this->gmpLoaded;
+        return $this->enabled === true && !$this->gmpLoaded;
     }
 
     /**
@@ -58,8 +62,8 @@ final class SrpStatus
     {
         return match (true) {
             $this->available() => 'enabled',
-            $this->misconfigured() => 'disabled (ext-gmp is not loaded)',
-            default => 'disabled',
+            $this->enabled === false => 'disabled',
+            default => 'disabled (ext-gmp is not loaded)',
         };
     }
 
@@ -68,9 +72,9 @@ final class SrpStatus
      */
     public function unavailableMessage(): string
     {
-        return $this->misconfigured()
-            ? 'USER_SRP_AUTH is enabled in MiniCog config but ext-gmp is not loaded. Install ext-gmp, or use USER_PASSWORD_AUTH (Amplify: authFlowType "USER_PASSWORD_AUTH").'
-            : 'USER_SRP_AUTH is not enabled in MiniCog. Set srp.enabled (MINICOG_SRP=1) with ext-gmp, or use USER_PASSWORD_AUTH (Amplify: authFlowType "USER_PASSWORD_AUTH").';
+        return $this->enabled === false
+            ? 'USER_SRP_AUTH is disabled in MiniCog config (srp.enabled=false / MINICOG_SRP=0). Enable it, or use USER_PASSWORD_AUTH (Amplify: authFlowType "USER_PASSWORD_AUTH").'
+            : 'USER_SRP_AUTH is unavailable because ext-gmp is not loaded. Install ext-gmp, or use USER_PASSWORD_AUTH (Amplify: authFlowType "USER_PASSWORD_AUTH").';
     }
 
     /**

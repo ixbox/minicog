@@ -27,6 +27,14 @@ final class View
     ) {
     }
 
+    /**
+     * 全テンプレートで参照できる値（config、srp など）。
+     */
+    public function global(string $name): mixed
+    {
+        return $this->globals[$name] ?? null;
+    }
+
     public function render(string $template, array $context = []): string
     {
         return $this->twig()->render($template, $context);

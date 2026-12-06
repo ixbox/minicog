@@ -15,8 +15,10 @@
  *   MINICOG_ISSUER        JWT の iss を上書きする
  *   MINICOG_FIXED_CODE    確認コードを固定する（例: 123456）
  *   MINICOG_TEMPLATES_DIR 同梱の Twig テンプレートを上書きするディレクトリ
- *   MINICOG_SRP           1 で SRP 認証（USER_SRP_AUTH）を有効にする（ext-gmp が必要）
- *   MINICOG_SRP_REQUIRED  1 なら ext-gmp がないときにエラーにする（既定は SRP を無効にして続ける）
+ *   MINICOG_SRP           0 で SRP 認証（USER_SRP_AUTH）を無効にする（既定は ext-gmp があれば有効）
+ *   MINICOG_SRP_REQUIRED  1 なら ext-gmp がないときにエラーにする
+ *   MINICOG_CORS_ORIGINS  CORS で許可するオリジン（カンマ区切り。既定はすべて許可）
+ *   MINICOG_LOG_CODES     0 で確認コードと一時パスワードをログに出さない
  *   MINICOG_DEBUG         1 でデバッグログを出す
  */
 
@@ -28,11 +30,22 @@ use MiniCog\MiniCog;
 use MiniCog\NanoLogger;
 use MiniCog\Storage\StorageFactory;
 
-$minicog = new MiniCog(
-    Config::fromEnv(),
-    StorageFactory::fromEnv(__DIR__ . '/../data/minicog.json'),
-    new NanoLogger((bool) getenv('MINICOG_DEBUG')),
-);
+$logger = new NanoLogger((bool) getenv('MINICOG_DEBUG'));
+try {
+    $minicog = new MiniCog(
+        Config::fromEnv(),
+        StorageFactory::fromEnv(__DIR__ . '/../data/minicog.json'),
+        $logger,
+    );
+} catch (Throwable $e) {
+    // 設定や保存先の誤り。理由をログとレスポンスに出して止める
+    $logger->error('[MiniCog] Cannot start: ' . $e->getMessage());
+    http_response_code(500);
+    header('Content-Type: text/plain; charset=utf-8');
+    echo 'MiniCog cannot start: ' . $e->getMessage() . "\n";
+
+    return;
+}
 
 $response = $minicog->handle(ServerRequest::fromGlobals());
 

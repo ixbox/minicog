@@ -16,5 +16,11 @@
       "clientSecret": "backend-secret",
       "allowedScopes": ["openid", "email", "profile", "aws.cognito.signin.user.admin", "api/read"]
     }
-  ]
+  ],
+  "seed": {
+    "groups": [{ "name": "admins", "description": "管理者", "precedence": 1 }],
+    "users": [
+      { "username": "alice", "password": "password123", "attributes": { "email": "alice@example.com" }, "groups": ["admins"] }
+    ]
+  }
 }

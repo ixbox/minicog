@@ -4,6 +4,7 @@ namespace MiniCog\Http\Admin;
 
 use GuzzleHttp\Psr7\Response;
 use MiniCog\Cognito\CognitoException;
+use MiniCog\Config;
 use MiniCog\Http\View;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
@@ -35,7 +36,7 @@ abstract class AdminController
 
         return $cookie === null
             ? $response
-            : $response->withAddedHeader('Set-Cookie', self::FLASH_COOKIE . '=; Path=/admin; Max-Age=0; HttpOnly; SameSite=Lax');
+            : $response->withAddedHeader('Set-Cookie', self::FLASH_COOKIE . '=; Max-Age=0; ' . $this->cookieAttributes());
     }
 
     protected function redirect(string $location, ?string $notice = null, ?string $error = null): ResponseInterface
@@ -48,7 +49,14 @@ abstract class AdminController
 
         $value = rawurlencode(json_encode(['type' => $error !== null ? 'error' : 'notice', 'message' => $message], JSON_UNESCAPED_UNICODE));
 
-        return $response->withAddedHeader('Set-Cookie', self::FLASH_COOKIE . "=$value; Path=/admin; HttpOnly; SameSite=Lax");
+        return $response->withAddedHeader('Set-Cookie', self::FLASH_COOKIE . "=$value; " . $this->cookieAttributes());
+    }
+
+    private function cookieAttributes(): string
+    {
+        $config = $this->view->global('config');
+
+        return $config instanceof Config ? $config->cookieAttributes('/admin') : 'Path=/admin; HttpOnly; SameSite=Lax';
     }
 
     /**

@@ -49,7 +49,7 @@ final class App implements RequestHandlerInterface
         );
 
         $this->pipeline = new Pipeline([
-            new CorsMiddleware(),
+            new CorsMiddleware($config),
             new ErrorHandlerMiddleware($logger),
             new ParseRequestMiddleware(),
         ], $router);
