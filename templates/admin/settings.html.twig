@@ -19,6 +19,7 @@
         <table>
             <tbody>
             <tr><th>UserPoolId</th><td><code>{{ config.userPoolId }}</code></td></tr>
+            <tr><th>プロファイル</th><td>{{ config.profile }}</td></tr>
             <tr><th>名前</th><td>{{ config.userPoolName }}</td></tr>
             <tr><th>リージョン</th><td>{{ config.region() }}</td></tr>
             <tr><th>ユーザー名属性</th><td>{{ config.usernameAttributes|join(', ')|default('なし（任意のユーザー名）') }}</td></tr>

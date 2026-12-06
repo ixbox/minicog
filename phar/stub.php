@@ -73,14 +73,18 @@ $absoluteDsn = static function (?string $dsn) use ($absolute): ?string {
 };
 $storageDsn = $absoluteDsn($options['storage'] ?? $env('MINICOG_STORAGE'));
 
+$configFile = isset($options['config']) ? $absolute($options['config']) : $env('MINICOG_CONFIG');
+$configBaseUrl = $configFile !== null && is_file($configFile)
+    && isset(json_decode((string) file_get_contents($configFile), true)['baseUrl']);
+
 $settings = [
     'MINICOG_STORAGE' => $storageDsn,
     'MINICOG_DATA_FILE' => isset($options['data']) ? $absolute($options['data']) : ($env('MINICOG_DATA_FILE') ?? $absolute('minicog-data.json')),
-    'MINICOG_CONFIG' => isset($options['config']) ? $absolute($options['config']) : $env('MINICOG_CONFIG'),
+    'MINICOG_CONFIG' => $configFile,
     'MINICOG_TEMPLATES_DIR' => isset($options['templates']) ? $absolute($options['templates']) : $env('MINICOG_TEMPLATES_DIR'),
-    // issuer や OAuth の URL が待ち受けポートと食い違わないようにする
+    // issuer や OAuth の URL が待ち受けポートと食い違わないようにする（設定ファイルに baseUrl があればそれを使う）
     'MINICOG_BASE_URL' => $env('MINICOG_BASE_URL')
-        ?? 'http://' . (in_array($host, ['0.0.0.0', '[::]'], true) ? 'localhost' : $host) . ':' . $port,
+        ?? ($configBaseUrl ? null : 'http://' . (in_array($host, ['0.0.0.0', '[::]'], true) ? 'localhost' : $host) . ':' . $port),
 ];
 foreach ($settings as $name => $value) {
     if ($value !== null) {
@@ -142,9 +146,11 @@ $phar = realpath(__FILE__);
 fwrite(STDERR, implode("\n", [
     "MiniCog $version",
     "  listen:   http://$listen",
-    "  admin:    {$settings['MINICOG_BASE_URL']}/admin",
+    '  admin:    ' . MiniCog\Config::fromEnv()->url('/admin'),
     '  storage:  ' . MiniCog\Storage\StorageFactory::redact(MiniCog\Storage\StorageFactory::dsnFromEnv($settings['MINICOG_DATA_FILE'])),
+    '  profile:  ' . MiniCog\Config::fromEnv()->profile,
     "  srp:      {$srp->describe()}",
+    ...array_map(fn ($warning) => "  warning:  $warning", MiniCog\Config::fromEnv()->productionWarnings()),
     ...($srp->misconfigured()
         ? ['  warning:  SRP is enabled in config but ext-gmp is not loaded; USER_SRP_AUTH is disabled']
         : []),

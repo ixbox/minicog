@@ -56,6 +56,9 @@ final class MiniCog implements RequestHandlerInterface
         $this->srp = $srp ?? SrpStatus::fromConfig($config);
         $this->srp->assertBootable();
         $config->passwordAlgorithm();
+        if ($problems = $config->productionProblems()) {
+            throw new \RuntimeException("MINICOG_PROFILE=production requires:\n  - " . implode("\n  - ", $problems));
+        }
         $srpServer = $this->srp->available() ? new SrpServer($config->userPoolId) : null;
 
         $this->users = new UserPool($this->storage, $config, $srpServer);

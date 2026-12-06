@@ -32,6 +32,8 @@ final class Config
      * @param array{enabled?: bool, username?: string, password?: string, group?: string} $adminUi
      *        管理画面（/admin）。enabled=false で無効。username / password で Basic 認証、
      *        group でこのプールのグループに入っている人だけを通す（AdminUiMiddleware 参照）
+     * @param string $profile local（既定）か production。production では堅牢な既定値に切り替え、
+     *        欠けている設定があれば起動を止める（fromArray / productionProblems 参照）
      * @param list<string> $trustedProxies X-Forwarded-For を信頼するプロキシ（IP アドレスまたは CIDR）
      * @param bool $signInLockout 同じユーザーで 5 回続けて失敗したらロックする（Cognito と同じ）
      * @param int|null $ipMaxFailures 15 分間にこの回数より多く失敗した IP アドレスを弾く。null なら弾かない
@@ -65,6 +67,7 @@ final class Config
         public readonly ?int $ipMaxFailures = null,
         public readonly array $signingKeys = [],
         public readonly array $adminUi = [],
+        public readonly string $profile = 'local',
     ) {
     }
 
@@ -73,10 +76,97 @@ final class Config
         $known = [
             'userPoolId', 'userPoolName', 'baseUrl', 'issuer', 'clients', 'usernameAttributes',
             'aliasAttributes', 'passwordPolicy', 'fixedCode', 'accessTokenTtl', 'idTokenTtl', 'refreshTokenTtl',
-            'templatesDir', 'srp', 'seed', 'corsOrigins', 'logCodes', 'adminCredentials', 'passwordHashing', 'trustedProxies', 'signInLockout', 'ipMaxFailures', 'signingKeys', 'adminUi',
+            'templatesDir', 'srp', 'seed', 'corsOrigins', 'logCodes', 'adminCredentials', 'passwordHashing',
+            'trustedProxies', 'signInLockout', 'ipMaxFailures', 'signingKeys', 'adminUi', 'profile',
         ];
 
+        $profile = $config['profile'] ?? 'local';
+        if (!in_array($profile, ['local', 'production'], true)) {
+            throw new \InvalidArgumentException("Unknown profile: $profile (local or production)");
+        }
+        if ($profile === 'production') {
+            $config += self::productionDefaults($config);
+        }
+
         return new self(...array_intersect_key($config, array_flip($known)));
+    }
+
+    /**
+     * production の既定値。明示的に指定した設定はこちらより優先する。
+     */
+    private static function productionDefaults(array $config): array
+    {
+        // CORS はクライアントのコールバック URL のオリジンだけを許可する
+        $origins = [];
+        foreach ($config['clients'] ?? [] as $client) {
+            foreach ($client['callbackUrls'] ?? [] as $url) {
+                $parts = parse_url($url);
+                if (isset($parts['scheme'], $parts['host'])) {
+                    $origins[] = $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
+                }
+            }
+        }
+
+        return [
+            'logCodes' => false,
+            'corsOrigins' => array_values(array_unique($origins)),
+            'passwordHashing' => ['algorithm' => 'argon2id'],
+            'signInLockout' => true,
+            'ipMaxFailures' => 100,
+        ];
+    }
+
+    /**
+     * production で欠けている設定。空でなければ起動を止める。
+     *
+     * @return list<string>
+     */
+    public function productionProblems(): array
+    {
+        if ($this->profile !== 'production') {
+            return [];
+        }
+
+        $problems = [];
+        if (!str_starts_with(strtolower($this->baseUrl), 'https://')) {
+            $problems[] = 'baseUrl (MINICOG_BASE_URL) must start with https://';
+        }
+        if ($this->clients === []) {
+            $problems[] = 'clients must be configured (any ClientId is accepted otherwise)';
+        }
+        if ($this->adminCredentials === []) {
+            $problems[] = 'adminCredentials (MINICOG_ADMIN_ACCESS_KEY_ID / MINICOG_ADMIN_SECRET_ACCESS_KEY) must be set to protect admin APIs';
+        }
+        if ($this->signingKeys === []) {
+            $problems[] = 'signingKeys (MINICOG_SIGNING_KEY_FILE) must be set';
+        }
+        if ($this->fixedCode !== null) {
+            $problems[] = 'fixedCode (MINICOG_FIXED_CODE) must not be set';
+        }
+
+        return $problems;
+    }
+
+    /**
+     * production で、止めはしないが確認してほしい設定。
+     *
+     * @return list<string>
+     */
+    public function productionWarnings(): array
+    {
+        if ($this->profile !== 'production') {
+            return [];
+        }
+
+        $warnings = [];
+        if ($this->adminUiEnabled() && $this->adminBasicAuth() === null && $this->adminGroup() === null) {
+            $warnings[] = 'the admin UI (/admin) has no authentication; restrict it with a reverse proxy, or set adminUi.group / adminUi.username';
+        }
+        if ($this->trustedProxies === []) {
+            $warnings[] = 'trustedProxies (MINICOG_TRUSTED_PROXIES) is empty; behind a reverse proxy, IP limits apply to the proxy address';
+        }
+
+        return $warnings;
     }
 
     /**
@@ -143,6 +233,10 @@ final class Config
         $adminUiEnabled = getenv('MINICOG_ADMIN_UI');
         if ($adminUiEnabled !== false && $adminUiEnabled !== '') {
             $config['adminUi']['enabled'] = filter_var($adminUiEnabled, FILTER_VALIDATE_BOOL);
+        }
+        $profile = getenv('MINICOG_PROFILE');
+        if ($profile !== false && $profile !== '') {
+            $config['profile'] = $profile;
         }
         $proxies = getenv('MINICOG_TRUSTED_PROXIES');
         if ($proxies !== false && $proxies !== '') {
