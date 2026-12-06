@@ -96,7 +96,7 @@ final class UserPool
         $now = time();
         $user = [
             'username' => $username,
-            'passwordHash' => $password === null ? null : self::hash($password),
+            'passwordHash' => $password === null ? null : $this->hash($password),
             'attributes' => $attributes,
             'status' => $status,
             'enabled' => true,
@@ -166,7 +166,7 @@ final class UserPool
     {
         $this->assertPasswordPolicy($password);
         $this->modify($login, function (array &$user) use ($password, $status) {
-            $user['passwordHash'] = self::hash($password);
+            $user['passwordHash'] = $this->hash($password);
             $user['status'] = $status;
             // SRP が無効なときは古い verifier を残さない（古いパスワードで SRP に通らないようにする）
             if ($this->srp !== null) {
@@ -180,8 +180,9 @@ final class UserPool
     /**
      * パスワードを検証する。
      *
-     * SRP が使えるのに verifier がないユーザー（SRP を有効にする前に作ったユーザーなど）は、
-     * 検証に成功したときに verifier を作る。以後は USER_SRP_AUTH でもサインインできる。
+     * 検証に成功したときに、次の 2 つを済ませる。
+     *   - ハッシュの形式やコストが今の設定と違えば、今の設定で作り直す（bcrypt から argon2id への移行など）
+     *   - SRP が使えるのに verifier がないユーザー（SRP を有効にする前に作ったユーザーなど）は、verifier を作る
      */
     public function verifyPassword(array $user, string $password): bool
     {
@@ -189,9 +190,17 @@ final class UserPool
             return false;
         }
 
-        if ($this->srp !== null && !isset($user['srp'])) {
-            $this->modify($user['username'], function (array &$stored) use ($password) {
-                $stored['srp'] ??= $this->srp->createVerifier($stored['username'], $password);
+        [$algorithm, $options] = $this->config->passwordAlgorithm();
+        $rehash = password_needs_rehash($user['passwordHash'], $algorithm, $options);
+        $addVerifier = $this->srp !== null && !isset($user['srp']);
+        if ($rehash || $addVerifier) {
+            $this->modify($user['username'], function (array &$stored) use ($password, $rehash, $addVerifier) {
+                if ($rehash) {
+                    $stored['passwordHash'] = $this->hash($password);
+                }
+                if ($addVerifier) {
+                    $stored['srp'] ??= $this->srp->createVerifier($stored['username'], $password);
+                }
             });
         }
 
@@ -429,10 +438,11 @@ final class UserPool
         return $user;
     }
 
-    private static function hash(string $password): string
+    private function hash(string $password): string
     {
-        // ローカル開発用なのでコストは最小にしてテストを速くする
-        return password_hash($password, PASSWORD_BCRYPT, ['cost' => 4]);
+        [$algorithm, $options] = $this->config->passwordAlgorithm();
+
+        return password_hash($password, $algorithm, $options);
     }
 
     public static function uuid(): string

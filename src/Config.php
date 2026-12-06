@@ -20,6 +20,8 @@ final class Config
      * @param string|null $templatesDir 同梱テンプレートを上書きする Twig テンプレートのディレクトリ
      * @param list<string>|null $corsOrigins CORS で許可するオリジン。null ならすべて許可する
      * @param bool $logCodes 確認コードと一時パスワードをログに出すか
+     * @param array{algorithm?: string, cost?: int, memory_cost?: int, time_cost?: int, threads?: int} $passwordHashing
+     *        パスワードハッシュ。algorithm は bcrypt（既定。コスト 4 で速い）か argon2id。ほかのキーは password_hash() のオプション
      * @param list<array{accessKeyId: string, secretAccessKey: string}> $adminCredentials
      *        指定すると、管理系の Cognito API（Admin* など）に SigV4 の署名を必須にする
      * @param array{users?: list<array>, groups?: list<array>} $seed 保存先が空のときに投入するユーザーとグループ（Seeder 参照）
@@ -44,6 +46,7 @@ final class Config
         public readonly ?array $corsOrigins = null,
         public readonly bool $logCodes = true,
         public readonly array $adminCredentials = [],
+        public readonly array $passwordHashing = [],
     ) {
     }
 
@@ -52,7 +55,7 @@ final class Config
         $known = [
             'userPoolId', 'userPoolName', 'baseUrl', 'issuer', 'clients', 'usernameAttributes',
             'aliasAttributes', 'passwordPolicy', 'fixedCode', 'accessTokenTtl', 'idTokenTtl', 'refreshTokenTtl',
-            'templatesDir', 'srp', 'seed', 'corsOrigins', 'logCodes', 'adminCredentials',
+            'templatesDir', 'srp', 'seed', 'corsOrigins', 'logCodes', 'adminCredentials', 'passwordHashing',
         ];
 
         return new self(...array_intersect_key($config, array_flip($known)));
@@ -100,6 +103,10 @@ final class Config
                 ['accessKeyId' => $accessKeyId, 'secretAccessKey' => $secretAccessKey],
             ];
         }
+        $hash = getenv('MINICOG_PASSWORD_HASH');
+        if ($hash !== false && $hash !== '') {
+            $config['passwordHashing']['algorithm'] = $hash;
+        }
         $logCodes = getenv('MINICOG_LOG_CODES');
         if ($logCodes !== false && $logCodes !== '') {
             $config['logCodes'] = filter_var($logCodes, FILTER_VALIDATE_BOOL);
@@ -141,6 +148,28 @@ final class Config
     public function allowsOrigin(string $origin): bool
     {
         return $this->corsOrigins === null || in_array($origin, $this->corsOrigins, true);
+    }
+
+    /**
+     * password_hash() に渡すアルゴリズムとオプション。
+     *
+     * @return array{0: string, 1: array}
+     * @throws \RuntimeException 未知のアルゴリズム、または argon2id が使えない PHP の場合
+     */
+    public function passwordAlgorithm(): array
+    {
+        $options = $this->passwordHashing;
+        $algorithm = $options['algorithm'] ?? 'bcrypt';
+        unset($options['algorithm']);
+
+        return match ($algorithm) {
+            // ローカル開発とテスト向けに、既定のコストは最小にして速くする
+            'bcrypt' => [PASSWORD_BCRYPT, $options + ['cost' => 4]],
+            'argon2id' => defined('PASSWORD_ARGON2ID')
+                ? [PASSWORD_ARGON2ID, $options]
+                : throw new \RuntimeException('passwordHashing.algorithm is argon2id, but this PHP does not support it (build PHP with --with-password-argon2).'),
+            default => throw new \RuntimeException("Unknown passwordHashing.algorithm: $algorithm (bcrypt or argon2id)"),
+        };
     }
 
     public function url(string $path): string

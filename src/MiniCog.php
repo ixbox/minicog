@@ -55,6 +55,7 @@ final class MiniCog implements RequestHandlerInterface
     ) {
         $this->srp = $srp ?? SrpStatus::fromConfig($config);
         $this->srp->assertBootable();
+        $config->passwordAlgorithm();
         $srpServer = $this->srp->available() ? new SrpServer($config->userPoolId) : null;
 
         $this->users = new UserPool($this->storage, $config, $srpServer);
