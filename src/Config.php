@@ -10,6 +10,11 @@ namespace MiniCog;
 final class Config
 {
     /**
+     * 管理画面のサインインに使う組み込みのクライアント（adminUi.group を設定したときだけ有効）。
+     */
+    public const ADMIN_CLIENT_ID = 'minicog-admin';
+
+    /**
      * @param list<array{clientId: string, clientSecret?: string|null, clientName?: string, callbackUrls?: list<string>, logoutUrls?: list<string>, allowedScopes?: list<string>, explicitAuthFlows?: list<string>}> $clients
      *        空なら任意の ClientId を受け付ける（ゆるいモード）。
      *        explicitAuthFlows（ALLOW_USER_SRP_AUTH など）を指定したクライアントは、列挙した認証フローだけを受け付ける。
@@ -24,6 +29,9 @@ final class Config
      *        パスワードハッシュ。algorithm は bcrypt（既定。コスト 4 で速い）か argon2id。ほかのキーは password_hash() のオプション
      * @param list<array{file?: string, pem?: string, kid?: string}> $signingKeys
      *        トークンの署名鍵。先頭で署名し、2 つめ以降は検証用（SigningKeys 参照）。空なら自動で作って保存先に置く
+     * @param array{enabled?: bool, username?: string, password?: string, group?: string} $adminUi
+     *        管理画面（/admin）。enabled=false で無効。username / password で Basic 認証、
+     *        group でこのプールのグループに入っている人だけを通す（AdminUiMiddleware 参照）
      * @param list<string> $trustedProxies X-Forwarded-For を信頼するプロキシ（IP アドレスまたは CIDR）
      * @param bool $signInLockout 同じユーザーで 5 回続けて失敗したらロックする（Cognito と同じ）
      * @param int|null $ipMaxFailures 15 分間にこの回数より多く失敗した IP アドレスを弾く。null なら弾かない
@@ -56,6 +64,7 @@ final class Config
         public readonly bool $signInLockout = true,
         public readonly ?int $ipMaxFailures = null,
         public readonly array $signingKeys = [],
+        public readonly array $adminUi = [],
     ) {
     }
 
@@ -64,7 +73,7 @@ final class Config
         $known = [
             'userPoolId', 'userPoolName', 'baseUrl', 'issuer', 'clients', 'usernameAttributes',
             'aliasAttributes', 'passwordPolicy', 'fixedCode', 'accessTokenTtl', 'idTokenTtl', 'refreshTokenTtl',
-            'templatesDir', 'srp', 'seed', 'corsOrigins', 'logCodes', 'adminCredentials', 'passwordHashing', 'trustedProxies', 'signInLockout', 'ipMaxFailures', 'signingKeys',
+            'templatesDir', 'srp', 'seed', 'corsOrigins', 'logCodes', 'adminCredentials', 'passwordHashing', 'trustedProxies', 'signInLockout', 'ipMaxFailures', 'signingKeys', 'adminUi',
         ];
 
         return new self(...array_intersect_key($config, array_flip($known)));
@@ -124,6 +133,16 @@ final class Config
             if ($previousFile !== false && $previousFile !== '') {
                 $config['signingKeys'][] = ['file' => $previousFile];
             }
+        }
+        foreach (['MINICOG_ADMIN_USERNAME' => 'username', 'MINICOG_ADMIN_PASSWORD' => 'password', 'MINICOG_ADMIN_GROUP' => 'group'] as $name => $key) {
+            $value = getenv($name);
+            if ($value !== false && $value !== '') {
+                $config['adminUi'][$key] = $value;
+            }
+        }
+        $adminUiEnabled = getenv('MINICOG_ADMIN_UI');
+        if ($adminUiEnabled !== false && $adminUiEnabled !== '') {
+            $config['adminUi']['enabled'] = filter_var($adminUiEnabled, FILTER_VALIDATE_BOOL);
         }
         $proxies = getenv('MINICOG_TRUSTED_PROXIES');
         if ($proxies !== false && $proxies !== '') {
@@ -210,8 +229,42 @@ final class Config
     /**
      * クライアント設定を返す。clients が空のときは任意の ClientId を秘密鍵なしのクライアントとして扱う。
      */
+    public function adminUiEnabled(): bool
+    {
+        return (bool) ($this->adminUi['enabled'] ?? true);
+    }
+
+    /**
+     * @return array{username: string, password: string}|null
+     */
+    public function adminBasicAuth(): ?array
+    {
+        $username = (string) ($this->adminUi['username'] ?? '');
+        $password = (string) ($this->adminUi['password'] ?? '');
+
+        return $username !== '' && $password !== '' ? ['username' => $username, 'password' => $password] : null;
+    }
+
+    public function adminGroup(): ?string
+    {
+        $group = (string) ($this->adminUi['group'] ?? '');
+
+        return $group === '' ? null : $group;
+    }
+
     public function client(string $clientId): ?array
     {
+        if ($clientId === self::ADMIN_CLIENT_ID && $this->adminGroup() !== null) {
+            return [
+                'clientId' => self::ADMIN_CLIENT_ID,
+                'clientName' => 'MiniCog admin',
+                'clientSecret' => null,
+                'callbackUrls' => [$this->url('/admin')],
+                'logoutUrls' => [$this->url('/admin')],
+                'allowedScopes' => ['openid'],
+            ];
+        }
+
         if ($this->clients === []) {
             return ['clientId' => $clientId, 'clientSecret' => null];
         }

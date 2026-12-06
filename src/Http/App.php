@@ -8,6 +8,7 @@ use MiniCog\Cognito\SigV4Verifier;
 use MiniCog\Cognito\UserPool;
 use MiniCog\Config;
 use MiniCog\Http\Admin\AdminRoutes;
+use MiniCog\Http\Middleware\AdminUiMiddleware;
 use MiniCog\Http\Middleware\CorsMiddleware;
 use MiniCog\Http\Middleware\ErrorHandlerMiddleware;
 use MiniCog\Http\Middleware\ParseRequestMiddleware;
@@ -60,6 +61,7 @@ final class App implements RequestHandlerInterface
             new ErrorHandlerMiddleware($logger),
             new ParseRequestMiddleware(),
             new SameOriginFormMiddleware($config),
+            new AdminUiMiddleware($config, $storage),
         ], $router);
     }
 
